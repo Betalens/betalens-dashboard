@@ -431,28 +431,16 @@ class RunManager:
     ) -> None:
         try:
             dump_path = f"{output_dir}/{name}_dump.xlsx"
+            for key, value in [('factor_values', factor_values), ('pit_validation', pit_validation),
+                               ('neutralize_stats', neutralize_stats)]:
+                if value is not None:
+                    setattr(bt, key, value)
             bt.dump_to_excel(dump_path)
-            if (
-                factor_values is not None
-                or (pit_validation is not None and not pit_validation.empty)
-                or (neutralize_stats is not None and not neutralize_stats.empty)
-            ):
-                import pandas as pd
-
-                with pd.ExcelWriter(
-                    dump_path,
-                    engine="openpyxl",
-                    mode="a",
-                    if_sheet_exists="replace",
-                ) as writer:
-                    if factor_values is not None:
-                        factor_values.to_excel(writer, sheet_name="factor_values", index=False)
-                    if pit_validation is not None and not pit_validation.empty:
-                        pit_validation.to_excel(writer, sheet_name="pit_validation")
-                    if neutralize_stats is not None and not neutralize_stats.empty:
-                        neutralize_stats.to_excel(writer, sheet_name="neutralize_stats")
+            from betalens.backtest.exports import bundle_dump
+            bundle_dump(dump_path)
         except Exception:
-            pass  # dump 仅供下载,失败不影响已展示的结果
+            import logging
+            logging.getLogger(__name__).exception('回测明细导出失败: %s', name)
 
     def serialize_result(self, run_id: str) -> dict[str, Any]:
         from .serialization import build_downloads

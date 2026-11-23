@@ -105,8 +105,9 @@ def test_fetch_keeps_business_date_and_physical_filters(monkeypatch):
             calls.append(table)
         def query_daily_market(self, **kwargs):
             calls.append(kwargs)
-            return pd.DataFrame({"trade_date": pd.to_datetime(["2025-01-02"]), "code": ["A"],
-                "metric": ["close"], "value": [10.], "available_at": pd.to_datetime(["2025-01-03"])})
+            panel = pd.DataFrame({"A": [10.]}, index=pd.to_datetime(["2025-01-02"]))
+            panel.attrs["availability_upper"] = {"2025-01-02": "2025-01-03T00:00:00"}
+            return {"close": panel}
         def close(self):
             calls.append("closed")
     monkeypatch.setattr(core, "Datafeed", Feed)
