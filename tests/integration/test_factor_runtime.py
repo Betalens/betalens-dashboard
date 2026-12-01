@@ -344,8 +344,11 @@ def test_alpha_returns_converted_once_and_all_catalog_shapes():
               "volume": volume, "amount": volume * close, "average_price": close * 1.001,
               "pct_change": close.pct_change(fill_method=None) * 100, "total_market_value": close * 1e8}
     catalog = discover_factors()
-    assert len(catalog) == 209
-    for path in sorted(FACTOR_ROOT.glob("*/*/factor_*.yaml")):
+    paths = sorted(path for path in FACTOR_ROOT.glob("*/*/factor_*.yaml") if path.with_suffix(".py").is_file())
+    expected = {(path.parent.parent.name, load_yaml_config(path)["meta"]["name"]) for path in paths}
+    assert {(item.factor_class, item.name) for item in catalog} == expected
+    assert len(catalog) == len(expected)
+    for path in paths:
         cfg = load_yaml_config(path)
         assert execution.export_settings(cfg)["enabled"] is False
         factor_spec_options(cfg, path)
@@ -355,6 +358,21 @@ def test_alpha_returns_converted_once_and_all_catalog_shapes():
         inputs = {key: frames[metric].copy() for key, metric in spec.inputs.items()}
         inputs.update({key: pd.DataFrame(np.tile(np.arange(len(columns)) // 3, (len(days), 1)), index=days, columns=columns)
                        for key in getattr(spec, "industry_inputs", {})})
+        if cfg["meta"]["class"] == "ariston_snapshot":
+            # The class adapter normally supplies these explicit historical
+            # inputs. Exercise compute with synthetic evidence, without a DB.
+            inputs.update(
+                benchmark_wide=pd.DataFrame(np.repeat(close.mean(axis=1).to_numpy()[:, None], len(columns), axis=1), index=days, columns=columns),
+                membership_wide=pd.DataFrame(1., index=days, columns=columns),
+                refit_wide=pd.DataFrame(np.repeat((days.dayofweek == 4)[:, None], len(columns), axis=1).astype(float), index=days, columns=columns),
+            )
+            inputs["refit_wide"].attrs["decision_cutoffs"] = {
+                str(day.date()): (day + pd.offsets.BDay(1) + pd.Timedelta(minutes=10)).isoformat() for day in days
+            }
+            for key in ("close_wide", "benchmark_wide"):
+                inputs[key].attrs["availability_upper"] = {
+                    str(day.date()): (day + pd.Timedelta(hours=18)).isoformat() for day in days
+                }
         result = spec.compute(**inputs, **spec.compute_kwargs)
         validate_factor_output(result, inputs, spec.name)
     from alpha101_formulas import alpha1, compute_alpha

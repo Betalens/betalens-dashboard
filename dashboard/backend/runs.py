@@ -28,6 +28,33 @@ TABLE_KINDS = ("trades", "positions")
 _CACHE_ROOT = RUNTIME_ROOT / "cache" / "dashboard"
 
 
+def _presentation_factor_values(values: Any) -> Any:
+    """Select one alias per field before passing research output to presentation.
+
+    Research annotations retain the original Chinese fields alongside canonical
+    columns. Renaming all aliases at once would create duplicate column labels.
+    Keep canonical research columns first and preserve other timing/audit fields.
+    """
+    if values is None:
+        return None
+    if not values.columns.is_unique:
+        raise ValueError("factor_values contains duplicate column names")
+    aliases = {
+        "signal_date": ("signal_date", "信号日", "input_ts", "date", "datetime"),
+        "code": ("code", "股票代码"),
+        "factor_value": ("factor_value", "因子值"),
+        "group": ("group", "分组"),
+    }
+    result = values.copy()
+    for canonical, candidates in aliases.items():
+        source = next((name for name in candidates if name in values.columns), None)
+        if source is None:
+            continue
+        result = result.drop(columns=[name for name in candidates if name != source], errors="ignore")
+        result = result.rename(columns={source: canonical})
+    return result
+
+
 def _normalize_group_list(value: Any) -> list[Any] | None:
     if value is None:
         return None
@@ -233,6 +260,11 @@ class RunManager:
 
             log_writer = LogBuffer(run)
             with contextlib.redirect_stdout(log_writer), contextlib.redirect_stderr(log_writer):
+                from .fonts import configure_matplotlib_fonts
+
+                font_family = configure_matplotlib_fonts()
+                if font_family:
+                    run.append_log(f"[dashboard] plotting font: {font_family}\n")
                 entrypoint = getattr(mod, "run_from_config", None)
                 if entrypoint is None:
                     raise ValueError("Factor must expose run_from_config(config_path, *, run_id, output_dir)")
@@ -241,7 +273,7 @@ class RunManager:
             run.append_log("[dashboard] pipeline returned, serializing result\n")
             run.result = result
             run.backtest = result.backtest
-            factor_values = getattr(result, "factor_values", None)
+            factor_values = _presentation_factor_values(getattr(result, "factor_values", None))
             run.append_log("[dashboard] resolving analyst\n")
             if result.analyst is not None:
                 run.analyst = result.analyst
