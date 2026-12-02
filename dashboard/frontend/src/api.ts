@@ -1,4 +1,6 @@
-import type { EventFilesResponse, EventStudyResult, FactorDetail, FactorProfiling, FactorSummary, RunResult, RunState, TablePage } from './types';
+import { resourceJson, resourceUrl } from './resource-client';
+import type { ChartResource, ChartOptions } from './chart-model';
+import type { EventFilesResponse, EventStudyResult, FactorDetail, FactorSummary, ResultSummary, RunState, TablePage } from './types';
 
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
@@ -10,7 +12,7 @@ const json = async <T>(url: string, init?: RequestInit, retries = 6): Promise<T>
       ...init
     });
   } catch (err) {
-    if (retries > 0 && url.startsWith('/api/')) {
+    if (!(err instanceof DOMException && err.name === 'AbortError') && retries > 0 && url.startsWith('/api/')) {
       await wait(500);
       return json<T>(url, init, retries - 1);
     }
@@ -44,18 +46,14 @@ export const api = {
     json<{ run_id: string }>('/api/runs', { method: 'POST', body: JSON.stringify(body) }),
   clearRuns: () => json<{ cleared: number }>('/api/runs', { method: 'DELETE' }),
   run: (runId: string) => json<RunState>(`/api/runs/${runId}`),
-  result: (runId: string) => json<RunResult>(`/api/runs/${runId}/result`),
-  profiling: (runId: string, opts: { dateFrom?: string; dateTo?: string } = {}) => {
-    const params = new URLSearchParams();
-    if (opts.dateFrom) params.set('date_from', opts.dateFrom);
-    if (opts.dateTo) params.set('date_to', opts.dateTo);
-    const query = params.toString();
-    return json<FactorProfiling>(`/api/runs/${runId}/profiling${query ? `?${query}` : ''}`);
-  },
+  summary: (runId: string, signal?: AbortSignal) => json<ResultSummary>(`/api/runs/${runId}/summary`, { signal }),
+  chart: (runId: string, chartId: string, opts: ChartOptions = {}, signal?: AbortSignal, refresh = false) =>
+    resourceJson<ChartResource>(resourceUrl(`/api/runs/${runId}/charts/${chartId}`, { width: 1200, page: 1, size: 50, ...opts }), signal, refresh),
   table: (
     runId: string,
     kind: 'trades' | 'positions',
-    opts: { page?: number; size?: number; query?: string; filters?: Record<string, string>; dateFrom?: string; dateTo?: string } = {}
+    opts: { page?: number; size?: number; query?: string; filters?: Record<string, string>; dateFrom?: string; dateTo?: string } = {},
+    signal?: AbortSignal
   ) => {
     const params = new URLSearchParams();
     params.set('page', String(opts.page ?? 1));
@@ -66,7 +64,7 @@ export const api = {
     for (const [col, val] of Object.entries(opts.filters ?? {})) {
       if (val) params.set(`filter.${col}`, val);
     }
-    return json<TablePage>(`/api/runs/${runId}/table/${kind}?${params.toString()}`);
+    return resourceJson<TablePage>(`/api/runs/${runId}/table/${kind}?${params.toString()}`, signal);
   },
   downloadUrl: (runId: string, kind: string) => `/api/runs/${runId}/download/${kind}`
 };

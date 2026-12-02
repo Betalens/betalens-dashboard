@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
 
 from .factors import clear_factor_cache, discover_factors, get_factor_detail
 from .schemas import (
@@ -31,7 +33,17 @@ def _eventstudy():
     return discover_event_files, run_event_study
 
 
-app = FastAPI(title="betalens dashboard", version="2.0.0")
+@asynccontextmanager
+async def lifespan(app):
+    from . import runs
+    if runs.manager.charts.closed:
+        runs.manager = runs.RunManager()
+    yield
+    runs.manager.close()
+
+
+app = FastAPI(title="betalens dashboard", version="3.0.0", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 app.add_middleware(
     CORSMiddleware,
@@ -101,8 +113,8 @@ def run_state(run_id: str):
         raise HTTPException(status_code=404, detail="run not found") from exc
 
 
-@app.get("/api/runs/{run_id}/result")
-def run_result(run_id: str):
+@app.get("/api/runs/{run_id}/summary")
+def run_summary(run_id: str):
     try:
         run = _manager().get(run_id)
     except KeyError as exc:
@@ -110,23 +122,30 @@ def run_result(run_id: str):
     if run.status != "completed":
         raise HTTPException(status_code=409, detail=f"run is {run.status}")
     try:
-        return _manager().serialize_result(run_id)
+        return _manager().summary_result(run_id)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-@app.get("/api/runs/{run_id}/profiling")
-def run_profiling(
-    run_id: str,
-    date_from: str | None = None,
-    date_to: str | None = None,
-):
+@app.get("/api/runs/{run_id}/charts/{chart_id}")
+def run_chart(request: Request, run_id: str, chart_id: str,
+              date_from: str | None = None, date_to: str | None = None,
+              width: int = Query(1200, ge=100, le=10000), page: int = Query(1, ge=1),
+              size: int = Query(50, ge=1, le=500), date: str | None = None):
+    from betalens.analyst.chart_resources import resource_response, CHARTS, validate_dates
+    if chart_id not in CHARTS:
+        raise HTTPException(status_code=404, detail="unknown chart")
     try:
-        return _manager().factor_profile(run_id, date_from=date_from, date_to=date_to)
+        validate_dates(date_from, date_to, date)
+        body = _manager().chart(run_id, chart_id, date_from=date_from, date_to=date_to,
+            width=width, page=page, size=size, date=date)
+        return resource_response(body, request)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="run not found") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @app.get("/api/runs/{run_id}/table/{kind}")
@@ -148,6 +167,11 @@ def run_table(
         for key, value in request.query_params.items()
         if key.startswith("filter.") and value
     }
+    from betalens.analyst.chart_resources import validate_dates
+    try:
+        validate_dates(date_from, date_to)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
         return _manager().table_page(
             run_id,
@@ -162,7 +186,9 @@ def run_table(
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="run not found") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return JSONResponse({"state": "pending", "detail": str(exc)}, status_code=202, headers={"Retry-After": "0.2"})
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @app.get("/api/runs/{run_id}/logs")

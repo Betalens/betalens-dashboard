@@ -1,14 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import createPlotlyComponent from 'react-plotly.js/factory';
-import Plotly from 'plotly.js-dist-min';
 import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, BarChart3, Check, ChevronRight,
   Database, FlaskConical, GitCompareArrows, Layers3, Library, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import './styles.css';
 import { url, useApi } from './http';
 import { FactorCatalog, FactorHistory } from './FactorBrowser';
 
-const Plot = createPlotlyComponent(Plotly);
+import ChartView from '../../dashboard/frontend/src/ChartView';
+import type { ChartModel } from '../../dashboard/frontend/src/chart-model';
+import '../../dashboard/frontend/src/chart-styles.css';
 type Dict = Record<string, any>;
 type Factor = { id: string; key: string; name: string; category: string; description: string;
   parent_id: string | null; locks: Dict; strategy_type: string; metadata: Dict };
@@ -32,17 +32,6 @@ function Empty({ text = '这里还没有实验记录', note = '通过研究脚�
   return <div className="empty"><FlaskConical size={34}/><h3>{text}</h3><p>{note}</p></div>;
 }
 function Json({ value }: { value: any }) { return <pre className="json">{JSON.stringify(value, null, 2)}</pre>; }
-const palette = ['#1b7a68', '#d89b52', '#5687ac', '#b36876', '#8572ad', '#637d5b'];
-function Chart({ data, title, height = 310, extra = {} }: { data: any[]; title?: string; height?: number; extra?: Dict }) {
-  return <div className="chart">{title && <h3>{title}</h3>}<Plot data={data} layout={{
-    autosize: true, height, margin: { t: 12, r: 22, b: 44, l: 60 },
-    paper_bgcolor: 'transparent', plot_bgcolor: 'transparent', colorway: palette,
-    font: { family: 'Inter, system-ui, sans-serif', color: '#66736e', size: 11 },
-    xaxis: { gridcolor: '#f0f2ed', zeroline: false }, yaxis: { gridcolor: '#edf0eb', zerolinecolor: '#d9dfd9' },
-    legend: { orientation: 'h', y: 1.15, x: 0 }, hovermode: 'x unified', ...extra,
-  } as any} config={{ responsive: true, displaylogo: false, modeBarButtonsToRemove: ['lasso2d', 'select2d'] }}
-    style={{ width: '100%' }} useResizeHandler/></div>;
-}
 function SimpleTable({ rows }: { rows: Dict[] }) {
   const columns = Object.keys(rows[0] || {});
   return <div className="table-wrap"><table><thead><tr>{columns.map(c => <th key={c}>{c}</th>)}</tr></thead>
@@ -51,9 +40,15 @@ function SimpleTable({ rows }: { rows: Dict[] }) {
 function Extra({ value, name = '' }: { value: any; name?: string }) {
   if (value?.type === 'image') return <section className="panel"><h3>{name}</h3><img className="artifact-image" src={'data:image/png;base64,' + value.data} alt={name}/></section>;
   if (value?.type === 'table') return <section className="panel"><h3>{name} <small>预览 {value.rows.length} / {value.total} 行</small></h3><SimpleTable rows={value.rows}/></section>;
-  if (value?.data && Array.isArray(value.data) && value.layout) return <Chart data={value.data} title={name} extra={value.layout}/>;
+  if (value?.data && Array.isArray(value.data) && value.layout) return <section className="panel"><h3>{name}</h3><Json value={value}/></section>;
   if (value && typeof value === 'object' && !Array.isArray(value)) return <>{Object.entries(value).map(([key, item]) => <Extra key={key} value={item} name={name ? name + ' / ' + key : key}/>)}</>;
   return <section className="panel"><h3>{name}</h3><Json value={value}/></section>;
+}
+function miningHeatmap(data: Dict): ChartModel {
+  return { title: '参数表现热力图', height: 370, series: [], zoom: false,
+    xTitle: data.x_parameter, yTitles: [data.y_parameter], heatmap: {
+      x: data.x.map(String), y: data.y.map(String), counts: data.counts,
+      values: data.z.flatMap((row: Array<number | null>, y: number) => row.map((v, x) => [x, y, v])) } };
 }
 function Pager({ page, total, size, onChange }: { page: number; total: number; size: number; onChange: (v: number) => void }) {
   const pages = Math.max(1, Math.ceil(total / size));
@@ -125,7 +120,10 @@ function Compare({ ids, open }: { ids: string[]; open: (e: Experiment) => void }
   const scopes: string[] = [...new Set(['total', ...(data.data || []).flatMap(r => r.experiment.metadata.available_scopes || [])])];
   const metricNames = [...new Set((data.data || []).flatMap(r => Object.keys(r.experiment.metrics)))];
   return <><ErrorBox error={data.error}/>{!ids.length && <Empty text="选择实验开始比较" note="在实验记录中勾选需要比较的实验，可跨因子、跨批次选择。"/>}
-    {data.loading && <p>读取对比结果…</p>}{data.data && <><div className="row spread"><p className="muted">仅绘制所选范围中已捕获的净值；全部记录仍参与指标比较。</p><label className="scope-label">结果范围<select value={scope} onChange={e => setScope(e.target.value)}>{scopes.map(s => <option key={s} value={s}>{s === 'total' ? '全程' : s}</option>)}</select></label></div><Chart title="净值路径对比" height={380} data={data.data.filter(r => r.charts).map(r => ({ x: r.charts.nav.map((p: Dict) => p.time), y: r.charts.nav.map((p: Dict) => p.value), name: r.factor_name + ' · ' + short(r.experiment.id), type: 'scatter', mode: 'lines', connectgaps: false }))}/>
+    {data.loading && <p>读取对比结果…</p>}{data.data && <><div className="row spread"><p className="muted">仅绘制所选范围中已捕获的净值；全部记录仍参与指标比较。</p><label className="scope-label">结果范围<select value={scope} onChange={e => setScope(e.target.value)}>{scopes.map(s => <option key={s} value={s}>{s === 'total' ? '全程' : s}</option>)}</select></label></div><ChartView model={{ title: '净值路径对比', height: 380, series: data.data.filter(r => r.charts).map(r => ({
+      x: r.charts.nav.map((p: Dict) => p.time), y: r.charts.nav.map((p: Dict) => p.value),
+      name: r.factor_name + ' · ' + short(r.experiment.id), type: 'line' })) }}/>
+
       <section className="panel"><h3>实验口径</h3><p className="muted">净值按保存时的时间轴展示。窗口聚合指标与整段回测指标分别保留，请结合评价区间比较。</p><div className="comparison-cards">{data.data.map(r => <button className="comparison-card" key={r.experiment.id} onClick={() => open(r.experiment)}><b>{r.factor_name}</b><small>{short(r.experiment.id)} · {r.experiment.has_raw ? '包含原始结果' : '仅评价指标'}</small><span>{cell(r.experiment.parameters)}</span></button>)}</div></section>
       <section className="panel"><h3>归档指标对比</h3><SimpleTable rows={metricNames.map(指标 => ({ 指标, ...Object.fromEntries(data.data!.map(r => [r.factor_name + ' / ' + short(r.experiment.id), r.experiment.metrics[指标]])) }))}/></section></>}
   </>;
@@ -185,7 +183,7 @@ function App() {
           <label>横轴参数<select value={heat.x || heatmap.data?.x_parameter || ''} onChange={e => setHeat({ ...heat, x: e.target.value })}>{(heatmap.data?.parameters || []).map((p: string) => <option key={p}>{p}</option>)}</select></label><label>纵轴参数<select value={heat.y || heatmap.data?.y_parameter || '__all__'} onChange={e => setHeat({ ...heat, y: e.target.value })}><option value="__all__">全部</option>{(heatmap.data?.parameters || []).map((p: string) => <option key={p}>{p}</option>)}</select></label>
           <label>评价指标<select value={heat.metric} onChange={e => setHeat({ ...heat, metric: e.target.value })}>{[['sharpe', '夏普比率'], ['ann_ret', '年化收益'], ['calmar', '卡玛比率'], ['max_dd', '最大回撤'], ['rank_ic', 'Rank IC']].map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></label>
           <label>搜索阶段<select value={heat.stage || ''} onChange={e => setHeat({ ...heat, stage: e.target.value })}><option value="">全部阶段</option>{(heatmap.data?.stages || []).map((s: string) => <option key={s}>{s}</option>)}</select></label><label>窗口方案<select value={heat.window_scheme || ''} onChange={e => setHeat({ ...heat, window_scheme: e.target.value })}><option value="">全部窗口</option>{(heatmap.data?.window_schemes || []).map((s: string) => <option key={s}>{s}</option>)}</select></label></div>
-          <ErrorBox error={heatmap.error}/>{heatmap.loading ? <p className="muted">聚合窗口结果…</p> : heatmap.data?.z.length ? <><Chart height={370} data={[{ type: 'heatmap', x: heatmap.data.x.map(String), y: heatmap.data.y.map(String), z: heatmap.data.z, customdata: heatmap.data.counts, colorscale: [[0, '#f2dfcf'], [0.5, '#f7f7ed'], [1, '#247b6a']], hovertemplate: '%{x} / %{y}<br>均值 %{z:.4f}<br>评价记录 %{customdata}<extra></extra>' }]} extra={{ xaxis: { title: { text: heatmap.data.x_parameter } }, yaxis: { title: { text: heatmap.data.y_parameter } } }}/><p className="muted fine-print">{heatmap.data.basis}</p></> : <Empty text="暂无可展示的参数热力图" note="选择已归档的挖掘批次或调整筛选范围。"/>}
+          <ErrorBox error={heatmap.error}/>{heatmap.loading ? <p className="muted">聚合窗口结果…</p> : heatmap.data?.z.length ? <><ChartView model={miningHeatmap(heatmap.data)}/><p className="muted fine-print">{heatmap.data.basis}</p></> : <Empty text="暂无可展示的参数热力图" note="选择已归档的挖掘批次或调整筛选范围。"/>}
           {activeBatch && <details className="batch-summary"><summary>批次状态：{activeBatch.status} · {activeBatch.experiment_ids.length} 条实验 · {activeBatch.failures.length} 项异常</summary><Json value={activeBatch.failures}/></details>}
         </section></>}
         <section className="panel records-panel"><div className="row spread section-heading"><h3>{view === 'mining' ? '候选排名' : '归档实验'} <small>{view === 'mining' ? '按上游目标方向排序，阶段与窗口口径见详情' : '按入库时间倒序'}</small></h3><span className="muted">已选 {selected.length} / 20</span></div><ErrorBox error={records.error}/>{records.loading && <p className="loading">读取实验记录…</p>}{records.data?.items.length ? <><ExperimentTable records={records.data.items} factorMap={factorMap} selected={selected} toggle={toggle} open={openExperiment}/><Pager page={page} total={records.data.total} size={30} onChange={setPage}/></> : !records.loading && <Empty/>}</section>

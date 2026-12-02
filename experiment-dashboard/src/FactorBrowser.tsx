@@ -4,7 +4,9 @@ import { ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown
 import { BacktestResultView, ResultNavigation } from '../../dashboard/frontend/src/App';
 import type { ResultTab } from '../../dashboard/frontend/src/App';
 import type { BacktestResultClient } from '../../dashboard/frontend/src/result-client';
-import type { RunResult } from '../../dashboard/frontend/src/types';
+import { resourceJson, resourceUrl } from '../../dashboard/frontend/src/resource-client';
+import type { ChartResource } from '../../dashboard/frontend/src/chart-model';
+import type { ResultSummary } from '../../dashboard/frontend/src/types';
 import dashboardStyles from '../../dashboard/frontend/src/styles.css?inline';
 import { getJson, url, useApi } from './http';
 
@@ -93,13 +95,13 @@ export function FactorCatalog({ factors, revision, onChoose }: {
 function ResultSurface({ identity, scope, isTiming }: { identity: string; scope: string; isTiming: boolean }) {
   const [target, setTarget] = useState<ShadowRoot | null>(null);
   const [tab, setTab] = useState<ResultTab>('overview');
-  const response = useApi<RunResult & { availability: Dict }>(url(`/api/experiments/${identity}/result`, { scope }));
+  const response = useApi<ResultSummary & { availability: Dict }>(url(`/api/experiments/${identity}/summary`, { scope }));
   const client = useMemo<BacktestResultClient>(() => ({
-    profiling: (id, options = {}) => getJson(url(`/api/experiments/${id}/profiling`, { scope, date_from: options.dateFrom, date_to: options.dateTo })),
-    table: (id, kind, options = {}) => getJson(url(`/api/experiments/${id}/result-table/${kind}`, { scope,
+    chart: (id, chartId, options = {}, signal, refresh = false) => resourceJson<ChartResource>(resourceUrl(`/api/experiments/${id}/charts/${chartId}`, { scope, width: 1200, page: 1, size: 50, ...options }), signal, refresh),
+    table: (id, kind, options = {}, signal) => resourceJson(url(`/api/experiments/${id}/table/${kind}`, { scope,
       page: options.page || 1, size: options.size || 50, query: options.query, date_from: options.dateFrom, date_to: options.dateTo,
-      ...Object.fromEntries(Object.entries(options.filters || {}).map(([key, value]) => ['filter.' + key, value])) })),
-    downloadUrl: (id, kind) => url(`/api/experiments/${id}/result-download/${kind}`, { scope }),
+      ...Object.fromEntries(Object.entries(options.filters || {}).map(([key, value]) => ['filter.' + key, value])) }), signal),
+    downloadUrl: (id, kind) => url(`/api/experiments/${id}/download/${kind}`, { scope }),
   }), [scope]);
   // Import the actual Dashboard stylesheet. Shadow DOM confines its global
   // rules to this result surface while preserving future style updates.

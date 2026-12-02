@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -32,17 +32,18 @@ import type {
   EventStudyComparison,
   EventStudyResult,
   FactorDetail,
-  FactorProfiling,
   FactorSummary,
   Metric,
-  RunResult,
+  ResultSummary,
   RunState,
   StrategyType,
   TableMeta,
   TablePage
 } from './types';
 
-const PlotView = lazy(() => import('./PlotView'));
+import ChartView from './ChartView';
+import ResultCharts from './ResultCharts';
+import type { ChartModel, ChartSeries, Point } from './chart-model';
 
 type Page = 'home' | 'detail' | 'eventstudy';
 export type ResultTab = 'overview' | 'trades' | 'positions' | 'logs';
@@ -269,37 +270,6 @@ const formatEventSummaryRows = (
   '持有收益 t统计': formatEventStatistic(row.holdingTStat),
   '持有盈利概率': formatPercent(asNumber(row.holdingPositiveProb, Number.NaN))
 }));
-
-type PlotRangeBreak = { bounds?: [string, string]; values?: string[] };
-
-const tradingDayRangebreaks = (records: Array<Record<string, unknown>>): PlotRangeBreak[] => {
-  const dates = Array.from(
-    new Set(
-      records
-        .map((row) => formatEventDateLabel(row.date))
-        .filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date))
-    )
-  ).sort();
-  if (dates.length < 2) return [{ bounds: ['sat', 'mon'] }];
-
-  const present = new Set(dates);
-  const missingWeekdays: string[] = [];
-  const current = new Date(`${dates[0]}T00:00:00Z`);
-  const end = new Date(`${dates[dates.length - 1]}T00:00:00Z`);
-  while (current <= end) {
-    const text = current.toISOString().slice(0, 10);
-    const weekday = current.getUTCDay();
-    if (weekday !== 0 && weekday !== 6 && !present.has(text)) {
-      missingWeekdays.push(text);
-    }
-    current.setUTCDate(current.getUTCDate() + 1);
-  }
-
-  return [
-    { bounds: ['sat', 'mon'] },
-    ...(missingWeekdays.length ? [{ values: missingWeekdays }] : []),
-  ];
-};
 
 const buildRunParams = (defaults: Record<string, unknown>) => ({
   ...defaults,
@@ -577,7 +547,7 @@ function FactorPage({
   const [computeKwargs, setComputeKwargs] = useState<Record<string, unknown>>({});
   const [runId, setRunId] = useState<string | null>(null);
   const [state, setState] = useState<RunState | null>(null);
-  const [result, setResult] = useState<RunResult | null>(null);
+  const [result, setResult] = useState<ResultSummary | null>(null);
   const [logs, setLogs] = useState('');
   const [activeTab, setActiveTab] = useState<ResultTab>('overview');
   const [submitting, setSubmitting] = useState(false);
@@ -604,24 +574,31 @@ function FactorPage({
 
   useEffect(() => {
     if (!runId) return;
-    const timer = window.setInterval(async () => {
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let presented = false;
+    const poll = async () => {
       try {
         const next = await api.run(runId);
+        if (abort.signal.aborted) return;
         setState(next);
         if (next.status === 'completed') {
-          const data = await api.result(runId);
+          const data = await api.summary(runId, abort.signal);
+          if (abort.signal.aborted) return;
           setResult(data);
-          setActiveTab('overview');
-          window.clearInterval(timer);
+          if (!presented) { setActiveTab('overview'); presented = true; }
+          if (!data.presentation || data.presentation.error || (data.presentation.ready && !data.presentation.exportPending)) return;
+          timer = setTimeout(poll, 1200); return;
         }
-        if (next.status === 'failed') {
-          window.clearInterval(timer);
-        }
+        if (next.status === 'failed') return;
       } catch (err) {
+        if (abort.signal.aborted) return;
         setError(err instanceof Error ? err.message : String(err));
       }
-    }, 1200);
-    return () => window.clearInterval(timer);
+      timer = setTimeout(poll, 1200);
+    };
+    poll();
+    return () => { abort.abort(); clearTimeout(timer); };
   }, [runId]);
 
   useEffect(() => {
@@ -792,12 +769,12 @@ export function ResultNavigation({ activeTab, onTab, isTiming, children }: {
 
 /** Canonical renderer consumed by both the execution and offline dashboards. */
 export function BacktestResultView({ result, state, runId, tab = 'overview', isTiming = false, logs = '', client = api }: {
-  result: RunResult | null; state: RunState | null; runId: string | null; tab?: ResultTab;
+  result: ResultSummary | null; state: RunState | null; runId: string | null; tab?: ResultTab;
   isTiming?: boolean; logs?: string; client?: BacktestResultClient;
 }) {
   return <ResultClientContext.Provider value={client}>
     {result?.executionPolicy && <div className="comparison-warning">{result.executionPolicy.suspension === 'disabled' ? '本次回测已关闭交易状态检查。' : '停牌日禁止买卖；缺少完整停牌覆盖时中止回测。'}{result.executionPolicy.uses_hindsight && '退市清仓使用事后退市信息：在退市前最后可交易日收盘清仓，未变现残余持仓在退市日减值为零。'}</div>}
-    {tab === 'overview' && (isTiming ? <TimingOverview result={result} state={state} /> : <Overview result={result} state={state} />)}
+    {tab === 'overview' && (result ? <ResultCharts result={result}/> : <Waiting state={state}/>)}
     {tab === 'trades' && <Trades runId={runId} result={result} />}
     {tab === 'positions' && <Positions runId={runId} result={result} />}
     {tab === 'logs' && <Logs logs={logs} state={state} />}
@@ -1251,53 +1228,18 @@ function EventStudyResultView({ result }: { result: EventStudyResult }) {
     }));
   }, [priceMatrix]);
 
-  const dailyChartData = isComparison && comparison
-    ? [
-        ...comparisonDailySeries.map((series, index) => ({
-          x: series.rows.map((row) => row.day),
-          y: series.rows.map((row) => row.value),
-          type: 'bar' as const,
-          name: codeLabel(series.code),
-          offsetgroup: series.code,
-          marker: { color: EVENT_ASSET_COLORS[index % EVENT_ASSET_COLORS.length] },
-          hovertemplate: `${codeLabel(series.code)}<br>Day %{x}<br>平均收益 %{y:.2%}<extra></extra>`
-        })),
-        ...(daily.length ? [{
-          x: daily.map((row) => row.day),
-          y: daily.map((row) => asNullableNumber(row.mean)),
-          type: 'scatter' as const,
-          mode: 'lines+markers' as const,
-          name: commonReferenceLabel,
-          line: { color: '#182433', width: 2, dash: 'dot' as const },
-          marker: { size: 4 },
-          opacity: 0.7,
-          visible: 'legendonly' as const,
-          hovertemplate: `${commonReferenceLabel}<br>Day %{x}<br>平均收益 %{y:.2%}<extra></extra>`
-        }] : [])
-      ]
-    : [{
-        x: daily.map((row) => row.day),
-        y: daily.map((row) => row.mean),
-        type: 'bar' as const,
-        name: assetScopeLabel,
-        marker: { color: daily.map((row) => asNumber(row.mean, 0) >= 0 ? '#6a9f42' : '#b94a48') },
-        hovertemplate: `${assetScopeLabel}<br>Day %{x}<br>平均收益 %{y:.2%}<extra></extra>`
-      }];
-
-  const dailyChartLayout = isComparison
-    ? {
-        ...eventLayout('各标的事件窗口平均收益率', 360),
-        barmode: 'group' as const,
-        margin: { l: 46, r: 22, t: 46, b: 88 },
-        legend: {
-          title: { text: '股票代码 / 中文名称' },
-          orientation: 'h' as const,
-          x: 0,
-          y: -0.2,
-          yanchor: 'top' as const
-        }
-      }
-    : eventLayout(`${assetScopeLabel}：事件窗口平均收益率`, 300);
+  const dailyChartModel: ChartModel = {
+    title: isComparison ? '各标的事件窗口平均收益率' : `${assetScopeLabel}：事件窗口平均收益率`,
+    height: 360, percentAxes: [0], zoom: true,
+    series: isComparison && comparison ? [
+      ...comparisonDailySeries.map((series, index): ChartSeries => ({
+        name: codeLabel(series.code), type: 'bar', x: series.rows.map(row => row.day), y: series.rows.map(row => row.value),
+        color: EVENT_ASSET_COLORS[index % EVENT_ASSET_COLORS.length] })),
+      ...(daily.length ? [{ name: commonReferenceLabel, type: 'line' as const,
+        x: daily.map(row => row.day), y: daily.map(row => asNullableNumber(row.mean)), color: '#182433', dashed: true, hidden: true }] : [])
+    ] : [{ name: assetScopeLabel, type: 'bar', x: daily.map(row => row.day), y: daily.map(row => asNullableNumber(row.mean)),
+      colors: daily.map(row => asNumber(row.mean, 0) >= 0 ? '#6a9f42' : '#b94a48') }]
+  };
 
   return (
     <>
@@ -1330,13 +1272,7 @@ function EventStudyResultView({ result }: { result: EventStudyResult }) {
         </div>
       )}
       <div className="chart-card">
-        <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-          <PlotView
-            data={dailyChartData}
-            layout={dailyChartLayout}
-            config={{ displayModeBar: false, responsive: true }}
-          />
-        </Suspense>
+        <ChartView model={dailyChartModel}/>
       </div>
       {result.comparison ? (
         <EventStudyComparisonView
@@ -1347,56 +1283,16 @@ function EventStudyResultView({ result }: { result: EventStudyResult }) {
       ) : null}
       {!isComparison && priceEventSeries.length ? (
         <div className="chart-card">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={priceEventSeries.map((series) => ({
-                x: series.rows.map((row) => row.day),
-                y: series.rows.map((row) => row.value),
-                type: 'scatter',
-                mode: 'lines',
-                name: series.label,
-                line: { width: 1.4 },
-                opacity: 0.72,
-                hovertemplate: `${series.label}<br>Day %{x}<br>相对价格 %{y:.2%}<extra></extra>`
-              }))}
-              layout={{
-                ...eventLayout(`${assetScopeLabel}：事件前后价格走势（Day 0 = 0）`, 360),
-                showlegend: priceEventSeries.length <= 12
-              }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
+          <ChartView model={{ title: `${assetScopeLabel}：事件前后价格走势（Day 0 = 0）`, height: 360, percentAxes: [0],
+            series: priceEventSeries.map(series => ({ name: series.label, type: 'line',
+              x: series.rows.map(row => row.day), y: series.rows.map(row => row.value) })) }}/>
+
         </div>
       ) : null}
       {!isComparison && matrix.length ? (
         <div className="chart-card">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[
-                {
-                  x: matrix.map((row) => row.day),
-                  y: matrix.map((row) => row.event),
-                  z: matrix.map((row) => row.return),
-                  type: 'scatter3d',
-                  mode: 'markers',
-                  marker: { size: 3, color: matrix.map((row) => row.return), colorscale: 'RdBu', reversescale: true, opacity: 0.75 },
-                  name: '事件收益点'
-                }
-              ]}
-              layout={{
-                title: { text: `${assetScopeLabel}：三维事件收益矩阵`, font: { size: 15 } },
-                height: 420,
-                margin: { l: 0, r: 0, t: 42, b: 0 },
-                scene: {
-                  xaxis: { title: { text: '相对日' } },
-                  yaxis: { title: { text: '事件' } },
-                  zaxis: { title: { text: '收益率' }, tickformat: '.1%' }
-                },
-                paper_bgcolor: '#ffffff'
-              }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
+          <ChartView model={eventHeatmap(matrix, `${assetScopeLabel}：事件收益矩阵`)}/>
+
         </div>
       ) : null}
       <div className="table-page">
@@ -1419,6 +1315,14 @@ function EventStudyResultView({ result }: { result: EventStudyResult }) {
       </div>
     </>
   );
+}
+
+function eventHeatmap(rows: Array<Record<string, number | string | null>>, title: string): ChartModel {
+  const x = [...new Set(rows.map(row => String(row.day)))].sort((a, b) => Number(a) - Number(b));
+  const y = [...new Set(rows.map(row => String(row.event)))];
+  const xi = new Map(x.map((v, i) => [v, i])); const yi = new Map(y.map((v, i) => [v, i]));
+  return { title, height: 420, series: [], zoom: false, xTitle: '相对日', yTitles: ['事件'],
+    heatmap: { x, y, values: rows.map(row => [xi.get(String(row.day))!, yi.get(String(row.event))!, asNullableNumber(row.return)]) } };
 }
 
 function EventStudyComparisonView({
@@ -1470,7 +1374,7 @@ function EventStudyComparisonView({
       return {
         code,
         // Keep one common x-axis for every asset. Missing windows remain null
-        // so Plotly leaves a gap instead of drawing an artificial zero line.
+        // so the chart leaves a gap instead of drawing an artificial zero line.
         rows: orderedDays.map((day) => values?.get(String(day)) || { day, value: null })
       };
     });
@@ -1519,46 +1423,12 @@ function EventStudyComparisonView({
               </select>
             </label>
           </div>
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[
-                ...selectedEventSeries.map((series) => ({
-                  x: series.rows.map((row) => row.day),
-                  y: series.rows.map((row) => row.value),
-                  type: 'scatter' as const,
-                  mode: 'lines+markers' as const,
-                  name: codeLabel(series.code),
-                  line: { width: 1.8 },
-                  marker: { size: 4 },
-                  connectgaps: false,
-                  hovertemplate: `${codeLabel(series.code)}<br>Day %{x}<br>相对价格 %{y:.2%}<extra></extra>`
-                })),
-                ...(commonEventRows.length ? [{
-                  x: commonEventRows.map((row) => row.day),
-                  y: commonEventRows.map((row) => row.value),
-                  type: 'scatter' as const,
-                  mode: 'lines' as const,
-                  name: commonLabel,
-                  line: { color: '#182433', width: 1.5, dash: 'dot' as const },
-                  opacity: 0.55,
-                  visible: 'legendonly' as const,
-                  hovertemplate: `${commonLabel}<br>Day %{x}<br>相对价格 %{y:.2%}<extra></extra>`
-                }] : [])
-              ]}
-              layout={{
-                ...eventLayout('单次事件价格走势（Day 0 = 0）', 400),
-                margin: { l: 46, r: 22, t: 46, b: 88 },
-                legend: {
-                  title: { text: '股票代码 / 中文名称' },
-                  orientation: 'h' as const,
-                  x: 0,
-                  y: -0.2,
-                  yanchor: 'top' as const
-                }
-              }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
+          <ChartView model={{ title: '单次事件价格走势（Day 0 = 0）', height: 400, percentAxes: [0],
+            series: [ ...selectedEventSeries.map(series => ({ name: codeLabel(series.code), type: 'line' as const,
+              x: series.rows.map(row => row.day), y: series.rows.map(row => row.value) })),
+              ...(commonEventRows.length ? [{ name: commonLabel, type: 'line' as const, color: '#182433', dashed: true, hidden: true,
+                x: commonEventRows.map(row => row.day), y: commonEventRows.map(row => row.value) }] : []) ] }}/>
+
         </div>
       ) : null}
     </>
@@ -1581,17 +1451,6 @@ function MetricTile({ label, value, percent = false }: { label: string; value: u
   );
 }
 
-function eventLayout(title: string, height: number) {
-  return {
-    ...baseLayout(title, height, false),
-    shapes: [
-      { type: 'line' as const, x0: 0, x1: 0, y0: 0, y1: 1, yref: 'paper' as const, line: { color: '#b94a48', width: 1, dash: 'dash' as const } },
-      { type: 'line' as const, x0: 0, x1: 1, xref: 'paper' as const, y0: 0, y1: 0, line: { color: '#87909a', width: 1, dash: 'dot' as const } }
-    ],
-    yaxis: { gridcolor: '#d8dde3', zerolinecolor: '#87909a', tickformat: '.1%' }
-  };
-}
-
 function SimpleTable({ rows, maxHeight = 260 }: { rows: Array<Record<string, unknown>>; maxHeight?: number }) {
   const columns = useMemo(() => Array.from(new Set(rows.flatMap((row) => Object.keys(row)))), [rows]);
   if (!rows.length) return <div className="table-empty">无数据</div>;
@@ -1609,914 +1468,7 @@ function SimpleTable({ rows, maxHeight = 260 }: { rows: Array<Record<string, unk
   );
 }
 
-function MetricsBlock({ title, metrics }: { title: string; metrics: Metric[] }) {
-  return (
-    <div className="metric-block">
-      <div className="metric-block-title">{title}</div>
-      <div className="metrics-grid">
-        {metrics.map((metric) => (
-          <div className="metric-tile" key={metric.label}>
-            <span>{metric.label}</span>
-            <strong className={typeof metric.value === 'number' && metric.value < 0 ? 'negative' : ''}>{formatValue(metric)}</strong>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-const timingMetrics = (metrics: Metric[], group: string) => metrics.filter((metric) => metric.group === group);
-
-function Overview({ result, state }: { result: RunResult | null; state: RunState | null }) {
-  if (!result) return <Waiting state={state} />;
-  const nav = result.charts.nav;
-  const pnl = result.charts.dailyPnl;
-  const rawMetrics = result.metrics.filter((metric) => metricGroup(metric) === 'raw');
-  const excessMetrics = result.metrics.filter((metric) => metricGroup(metric) === 'excess');
-  return (
-    <div className="view-stack">
-      <div className="section-title">收益概述</div>
-      <div className="metric-columns">
-        <MetricsBlock title="裸指标" metrics={rawMetrics} />
-        <MetricsBlock title="超额指标" metrics={excessMetrics} />
-      </div>
-      <div className="chart-card">
-        <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-          <PlotView
-            data={[
-              { x: nav.map((p) => p.date), y: nav.map((p) => p.nav), type: 'scatter', mode: 'lines', name: '策略净值', line: { color: '#2d66a8', width: 2 } }
-            ]}
-            layout={baseLayout('收益净值曲线', 360, true)}
-            config={{ displayModeBar: false, responsive: true }}
-          />
-        </Suspense>
-      </div>
-      <div className="chart-card">
-        <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-          <PlotView
-            data={[
-              { x: pnl.map((p) => p.date), y: pnl.map((p) => p.pnl), type: 'bar', name: '每日盈亏', marker: { color: pnl.map((p) => Number(p.pnl) >= 0 ? '#6a9f42' : '#8061a8') } }
-            ]}
-            layout={baseLayout('每日盈亏', 260, false)}
-            config={{ displayModeBar: false, responsive: true }}
-          />
-        </Suspense>
-      </div>
-      <BacktestChartPanels result={result} isTiming={false} />
-      <DiagnosticsPanel result={result} />
-      <RebalanceHoldings records={result.charts.rebalanceHoldings || []} />
-      <Downloads result={result} />
-    </div>
-  );
-}
-
-function BacktestChartPanels({
-  result,
-  isTiming
-}: {
-  result: RunResult;
-  isTiming: boolean;
-}) {
-  const groupNav = result.charts.groupNav || [];
-  const annual = result.charts.annualTrade || [];
-  const groupNames = Array.from(new Set(groupNav.map((row) => asString(row.group)))).sort(
-    (left, right) => asNumber(left.replace(/^G/, ''), 0) - asNumber(right.replace(/^G/, ''), 0)
-  );
-  const groupFinalReturns = groupNames.flatMap((group) => {
-    const records = groupNav
-      .filter((row) => asString(row.group) === group && asNullableNumber(row.cumulativeReturn) !== null)
-      .sort((left, right) => asString(left.date).localeCompare(asString(right.date)));
-    const latest = records[records.length - 1];
-    const cumulativeReturn = asNullableNumber(latest?.cumulativeReturn);
-    return latest && cumulativeReturn !== null
-      ? [{ group, cumulativeReturn, date: asString(latest.date) }]
-      : [];
-  });
-  const groupColor = (index: number) => `hsl(${Math.round((index / Math.max(groupNames.length - 1, 1)) * 125)}, 68%, 40%)`;
-  const chartConfig = { displaylogo: false, responsive: true, scrollZoom: true };
-
-  return (
-    <>
-      {!isTiming ? <div className="section-title"><ChartNoAxesCombined size={18} />回测图形</div> : null}
-      {!isTiming ? (
-        <div className="chart-card">
-          <div className="chart-card-title">分组累计收益曲线</div>
-          {groupNav.length ? (
-            <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-              <PlotView
-                data={groupNames.map((group, index) => ({
-                  x: groupNav.filter((row) => row.group === group).map((row) => row.date),
-                  y: groupNav.filter((row) => row.group === group).map((row) => row.cumulativeReturn),
-                  type: 'scatter',
-                  mode: 'lines',
-                  name: group,
-                  line: {
-                    color: groupColor(index),
-                    width: 1.6
-                  },
-                  hovertemplate: `${group}<br>%{x}<br>累计收益 %{y:.2%}<extra></extra>`
-                }))}
-                layout={{
-                  ...baseLayout('', 430, true),
-                  margin: { l: 46, r: 22, t: 80, b: 45 },
-                  legend: { orientation: 'h', x: 0, y: 1.02, yanchor: 'bottom' },
-                  xaxis: {
-                    rangeslider: { visible: true, thickness: 0.08 },
-                    gridcolor: '#d8dde3',
-                    rangebreaks: tradingDayRangebreaks(groupNav)
-                  },
-                  yaxis: { gridcolor: '#d8dde3', zerolinecolor: '#87909a', tickformat: '.1%' }
-                }}
-                config={chartConfig}
-              />
-            </Suspense>
-          ) : <div className="table-empty">本次回测没有可展示的分组净值数据</div>}
-        </div>
-      ) : null}
-
-      {!isTiming ? (
-        <div className="chart-card">
-          <div className="chart-card-title">分组累计收益情况直方图</div>
-          {groupFinalReturns.length ? (
-            <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-              <PlotView
-                data={[
-                  {
-                    x: groupFinalReturns.map((row) => row.group),
-                    y: groupFinalReturns.map((row) => row.cumulativeReturn),
-                    customdata: groupFinalReturns.map((row) => row.date),
-                    type: 'bar',
-                    name: '累计收益',
-                    marker: { color: groupFinalReturns.map((_, index) => groupColor(index)) },
-                    hovertemplate: '%{x}<br>累计收益 %{y:.2%}<br>截至 %{customdata}<extra></extra>'
-                  }
-                ]}
-                layout={{
-                  ...baseLayout('', 340, false),
-                  margin: { l: 52, r: 22, t: 24, b: 50 },
-                  showlegend: false,
-                  bargap: 0.18,
-                  xaxis: { type: 'category', gridcolor: '#d8dde3', title: { text: '分组' } },
-                  yaxis: { gridcolor: '#d8dde3', zerolinecolor: '#87909a', tickformat: '.1%', title: { text: '累计收益' } }
-                }}
-                config={chartConfig}
-              />
-            </Suspense>
-          ) : <div className="table-empty">本次回测没有可展示的分组累计收益数据</div>}
-        </div>
-      ) : null}
-
-      <div className="chart-card">
-        <div className="chart-card-title">分年度交易表现</div>
-        {annual.length ? (
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[
-                {
-                  x: annual.map((row) => row.year),
-                  y: annual.map((row) => row.avgReturn),
-                  text: annual.map((row) => `n=${row.tradeCount}`),
-                  textposition: 'outside',
-                  cliponaxis: false,
-                  type: 'bar',
-                  name: '单笔平均收益',
-                  marker: { color: annual.map((row) => asNumber(row.avgReturn, 0) >= 0 ? '#b93732' : '#278052') },
-                  hovertemplate: '%{x}年<br>平均收益 %{y:.2%}<br>%{text}<extra></extra>'
-                },
-                {
-                  x: annual.map((row) => row.year),
-                  y: annual.map((row) => row.winRate),
-                  type: 'scatter',
-                  mode: 'lines+markers',
-                  name: '胜率',
-                  yaxis: 'y2',
-                  line: { color: '#20262e', width: 2 },
-                  marker: { size: 7 },
-                  hovertemplate: '%{x}年<br>胜率 %{y:.2%}<extra></extra>'
-                }
-              ]}
-              layout={{
-                ...baseLayout('', 380, false),
-                margin: { l: 46, r: 46, t: 58, b: 30 },
-                legend: { orientation: 'h', x: 0, y: 1.02, yanchor: 'bottom' },
-                xaxis: { type: 'category', gridcolor: '#d8dde3' },
-                yaxis: { gridcolor: '#d8dde3', zerolinecolor: '#87909a', tickformat: '.1%', title: { text: '单笔平均收益' } },
-                yaxis2: { overlaying: 'y', side: 'right', range: [0, 1.1], tickformat: '.0%', title: { text: '胜率' }, zeroline: false },
-                shapes: [
-                  { type: 'line', x0: 0, x1: 1, xref: 'paper', y0: 0.5, y1: 0.5, yref: 'y2', line: { color: '#87909a', width: 1, dash: 'dash' } }
-                ]
-              }}
-              config={chartConfig}
-            />
-          </Suspense>
-        ) : <div className="table-empty">本次回测没有已平仓交易，暂无年度交易表现</div>}
-      </div>
-
-      {!isTiming ? <FactorProfilingPanel runId={result.run.run_id} initial={result.charts.profiling} /> : null}
-    </>
-  );
-}
-
-function TimingOverview({ result, state }: { result: RunResult | null; state: RunState | null }) {
-  if (!result) return <Waiting state={state} />;
-  const timing = result.timing;
-  const metrics = timing?.metrics || [];
-  const navPrice = timing?.charts?.navPrice || [];
-  const tradeMarkers = timing?.charts?.tradeMarkers || [];
-  const buyMarkers = tradeMarkers.filter((row) => row.side === 'buy');
-  const sellMarkers = tradeMarkers.filter((row) => row.side === 'sell');
-  const drawdown = timing?.charts?.drawdown || [];
-  const dailyPnl = timing?.charts?.dailyPnl || [];
-  const tradeReturns = timing?.charts?.tradeReturns || [];
-  const predictionScatter = timing?.charts?.predictionScatter || [];
-  const openForwardReturns = timing?.charts?.openForwardReturns || [];
-  const tradeRows = formatTimingTradeRows(timing?.tables?.tradeSegments || []);
-  const predictionRows = formatTimingPredictionRows(timing?.tables?.prediction || []);
-  const navPriceLayout = baseLayout('净值 / 标的价格 / 仓位与买卖点', 430, true);
-  const hasAnyChart = Boolean(
-    navPrice.length
-    || drawdown.length
-    || dailyPnl.length
-    || tradeReturns.length
-    || predictionScatter.length
-    || openForwardReturns.length
-  );
-
-  return (
-    <div className="view-stack">
-      <div className="section-title">择时策略概览</div>
-      <div className="metric-columns timing-metric-columns">
-        <MetricsBlock title="交易胜率赔率" metrics={timingMetrics(metrics, 'trade')} />
-        <MetricsBlock title="仓位暴露" metrics={timingMetrics(metrics, 'position')} />
-        <MetricsBlock title="收益风险" metrics={timingMetrics(metrics, 'return')} />
-        <MetricsBlock title="预测收益能力" metrics={timingMetrics(metrics, 'prediction')} />
-      </div>
-
-      {navPrice.length ? (
-        <div className="chart-card">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[
-                {
-                  x: navPrice.map((row) => row.date),
-                  y: navPrice.map((row) => asNullableNumber(row.nav)),
-                  type: 'scatter',
-                  mode: 'lines',
-                  name: '策略净值',
-                  line: { color: '#2d66a8', width: 2 },
-                  hovertemplate: '净值 %{y:.4f}<extra></extra>'
-                },
-                {
-                  x: navPrice.map((row) => row.date),
-                  y: navPrice.map((row) => asNullableNumber(row.price)),
-                  type: 'scatter',
-                  mode: 'lines',
-                  name: '标的价格',
-                  yaxis: 'y2',
-                  line: { color: '#6a9f42', width: 1.8 },
-                  connectgaps: true,
-                  hovertemplate: '价格 %{y:.3f}<extra></extra>'
-                },
-                {
-                  x: navPrice.map((row) => row.date),
-                  y: navPrice.map((row) => asNullableNumber(row.position)),
-                  type: 'bar',
-                  name: '仓位',
-                  yaxis: 'y3',
-                  marker: { color: 'rgba(233, 65, 65, 0.18)' },
-                  hovertemplate: '仓位 %{y:.1%}<extra></extra>'
-                },
-                {
-                  x: buyMarkers.map((row) => row.date),
-                  y: buyMarkers.map((row) => asNullableNumber(row.price)),
-                  customdata: buyMarkers.map((row) => [row.code, row.tradePrice]),
-                  type: 'scatter',
-                  mode: 'markers',
-                  name: '买入',
-                  yaxis: 'y2',
-                  marker: { color: '#b93732', symbol: 'triangle-up', size: 10 },
-                  hovertemplate: '%{x}<br>%{customdata[0]}<br>价格曲线 %{y:.4f}<br>成交价 %{customdata[1]:.4f}<extra></extra>'
-                },
-                {
-                  x: sellMarkers.map((row) => row.date),
-                  y: sellMarkers.map((row) => asNullableNumber(row.price)),
-                  customdata: sellMarkers.map((row) => [row.code, row.tradePrice]),
-                  type: 'scatter',
-                  mode: 'markers',
-                  name: '卖出',
-                  yaxis: 'y2',
-                  marker: { color: '#278052', symbol: 'triangle-down', size: 10 },
-                  hovertemplate: '%{x}<br>%{customdata[0]}<br>价格曲线 %{y:.4f}<br>成交价 %{customdata[1]:.4f}<extra></extra>'
-                }
-              ]}
-              layout={{
-                ...navPriceLayout,
-                xaxis: {
-                  ...navPriceLayout.xaxis,
-                  rangebreaks: tradingDayRangebreaks(navPrice),
-                },
-                yaxis: { gridcolor: '#d8dde3', zerolinecolor: '#87909a', title: { text: '净值' } },
-                yaxis2: { overlaying: 'y', side: 'right', showgrid: false, zeroline: false, title: { text: '价格' } },
-                yaxis3: { overlaying: 'y', side: 'right', anchor: 'free', position: 0.96, range: [0, 1], tickformat: '.0%', showgrid: false, zeroline: false },
-                bargap: 0
-              }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-      ) : null}
-
-      <BacktestChartPanels result={result} isTiming />
-
-      {(dailyPnl.length || drawdown.length) ? (
-        <div className="chart-card">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[
-                {
-                  x: dailyPnl.map((row) => row.date),
-                  y: dailyPnl.map((row) => asNullableNumber(row.pnl)),
-                  type: 'bar',
-                  name: '每日盈亏',
-                  marker: { color: dailyPnl.map((row) => asNumber(row.pnl, 0) >= 0 ? '#6a9f42' : '#8061a8') },
-                  hovertemplate: '盈亏 %{y:.2f}<extra></extra>'
-                },
-                {
-                  x: drawdown.map((row) => row.date),
-                  y: drawdown.map((row) => asNullableNumber(row.drawdown)),
-                  type: 'scatter',
-                  mode: 'lines',
-                  name: '回撤',
-                  yaxis: 'y2',
-                  line: { color: '#b94a48', width: 1.8 },
-                  hovertemplate: '回撤 %{y:.2%}<extra></extra>'
-                }
-              ]}
-              layout={{
-                ...baseLayout('每日盈亏 / 回撤', 300, false),
-                yaxis2: { overlaying: 'y', side: 'right', tickformat: '.0%', showgrid: false, zeroline: false }
-              }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-      ) : null}
-
-      {predictionScatter.length ? (
-        <div className="chart-card">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[
-                {
-                  x: predictionScatter.map((row) => asNullableNumber(row.factor)),
-                  y: predictionScatter.map((row) => asNullableNumber(row.fwdReturn)),
-                  text: predictionScatter.map((row) => asString(row.date)),
-                  type: 'scatter',
-                  mode: 'markers',
-                  name: '信号样本',
-                  marker: { color: '#2d66a8', size: 8, opacity: 0.72 },
-                  hovertemplate: '%{text}<br>因子 %{x:.4f}<br>未来收益 %{y:.2%}<extra></extra>'
-                }
-              ]}
-              layout={{
-                ...baseLayout('因子值与未来收益散点', 320, false),
-                xaxis: { gridcolor: '#d8dde3', title: { text: '因子值' } },
-                yaxis: { gridcolor: '#d8dde3', zerolinecolor: '#87909a', tickformat: '.1%', title: { text: '未来收益' } }
-              }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-      ) : null}
-
-      {openForwardReturns.length ? (
-        <div className="chart-card">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[
-                {
-                  x: openForwardReturns.map((row) => row.horizon),
-                  y: openForwardReturns.map((row) => asNullableNumber(row.avgReturn)),
-                  type: 'scatter',
-                  mode: 'lines+markers',
-                  name: '平均收益',
-                  line: { color: '#2d66a8', width: 2 },
-                  hovertemplate: 'N=%{x}<br>平均收益 %{y:.2%}<extra></extra>'
-                },
-                {
-                  x: openForwardReturns.map((row) => row.horizon),
-                  y: openForwardReturns.map((row) => asNullableNumber(row.sampleCount)),
-                  type: 'bar',
-                  name: '样本数',
-                  yaxis: 'y2',
-                  marker: { color: 'rgba(135, 144, 154, 0.35)' },
-                  hovertemplate: '样本 %{y}<extra></extra>'
-                }
-              ]}
-              layout={{
-                ...baseLayout('开仓后 N 日平均收益', 300, false),
-                xaxis: { gridcolor: '#d8dde3', title: { text: '开仓后交易日' } },
-                yaxis: { gridcolor: '#d8dde3', zerolinecolor: '#87909a', tickformat: '.1%' },
-                yaxis2: { overlaying: 'y', side: 'right', showgrid: false, zeroline: false, title: { text: '样本数' } }
-              }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-      ) : null}
-
-      {tradeReturns.length ? (
-        <div className="chart-card">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[
-                {
-                  x: tradeReturns.map((row) => row.tradeNo),
-                  y: tradeReturns.map((row) => asNullableNumber(row.return)),
-                  type: 'bar',
-                  name: '单笔收益',
-                  marker: { color: tradeReturns.map((row) => asNumber(row.return, 0) >= 0 ? '#6a9f42' : '#b94a48') },
-                  customdata: tradeReturns.map((row) => `${row.startDate || ''} 至 ${row.endDate || ''}`),
-                  hovertemplate: '交易 %{x}<br>%{customdata}<br>收益 %{y:.2%}<extra></extra>'
-                }
-              ]}
-              layout={{
-                ...baseLayout('交易盈亏分布', 280, false),
-                xaxis: { gridcolor: '#d8dde3', title: { text: '交易序号' } },
-                yaxis: { gridcolor: '#d8dde3', zerolinecolor: '#87909a', tickformat: '.1%' }
-              }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-      ) : null}
-
-      {!hasAnyChart ? <div className="table-empty">本次结果没有可展示的择时图表数据</div> : null}
-
-      <div className="table-page">
-        <div className="section-title"><Table2 size={18} />交易段统计</div>
-        <SimpleTable rows={tradeRows} maxHeight={320} />
-      </div>
-      <div className="table-page">
-        <div className="section-title"><TrendingUp size={18} />预测周期评估</div>
-        <SimpleTable rows={predictionRows} maxHeight={260} />
-      </div>
-      <DiagnosticsPanel result={result} />
-      <Downloads result={result} />
-    </div>
-  );
-}
-
-function formatOptionalPercent(value: unknown) {
-  const num = asNullableNumber(value);
-  return num === null ? '-' : formatPercent(num);
-}
-
-function formatOptionalNumber(value: unknown) {
-  const num = asNullableNumber(value);
-  if (num === null) return '-';
-  return Math.abs(num) >= 100 ? num.toFixed(2) : num.toFixed(4);
-}
-
-function formatTimingTradeRows(rows: Array<Record<string, unknown>>) {
-  return rows.map((row) => ({
-    序号: row.tradeNo,
-    开仓日: row.startDate,
-    平仓日: row.endDate,
-    持仓天数: row.holdingDays,
-    方向: row.side === 'short' ? '空' : '多',
-    平均仓位: formatOptionalPercent(row.avgPosition),
-    最大仓位: formatOptionalPercent(row.maxPosition),
-    单笔收益: formatOptionalPercent(row.return),
-    盈亏: formatOptionalNumber(row.pnl),
-    是否盈利: row.isWin ? '是' : '否'
-  }));
-}
-
-function formatTimingPredictionRows(rows: Array<Record<string, unknown>>) {
-  return rows.map((row) => ({
-    预测周期: `${row.horizon ?? '-'} 日`,
-    样本数: row.sampleCount,
-    平均未来收益: formatOptionalPercent(row.avgForwardReturn),
-    IC: formatOptionalNumber(row.IC)
-  }));
-}
-
-function DiagnosticsPanel({ result }: { result: RunResult }) {
-  const pitRows = result.diagnostics?.pitValidation || [];
-  const neutralRows = result.diagnostics?.neutralizeStats || [];
-  if (!pitRows.length && !neutralRows.length) return null;
-  return (
-    <div className="diagnostics-panel">
-      <div className="section-title"><CheckCircle2 size={18} />约束与中性化验证</div>
-      {neutralRows.length ? (
-        <div className="profiling-table-card">
-          <div className="holding-subtitle">中性化前后暴露：市值相关与行业均值偏离应在中性化后下降。</div>
-          <SimpleTable rows={neutralRows} maxHeight={260} />
-        </div>
-      ) : null}
-      {pitRows.length ? (
-        <div className="profiling-table-card">
-          <div className="holding-subtitle">PIT 股票池校验：outside_count 应为 0，passed 应为 true。</div>
-          <SimpleTable rows={pitRows} maxHeight={260} />
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function FactorProfilingPanel({ runId, initial }: { runId: string; initial: FactorProfiling }) {
-  const resultClient = useResultClient();
-  const [profile, setProfile] = useState<FactorProfiling>(initial);
-  const [dateFrom, setDateFrom] = useState(initial?.dateFrom || '');
-  const [dateTo, setDateTo] = useState(initial?.dateTo || '');
-  const [loading, setLoading] = useState(false);
-  const [profileError, setProfileError] = useState<string | null>(null);
-  const autoLoadKey = useRef('');
-
-  const loadProfile = async (from = dateFrom, to = dateTo) => {
-    setLoading(true);
-    setProfileError(null);
-    try {
-      const next = await resultClient.profiling(runId, { dateFrom: from, dateTo: to });
-      setProfile(next);
-      if (!from) setDateFrom(next.dateFrom || '');
-      if (!to) setDateTo(next.dateTo || '');
-    } catch (err) {
-      setProfileError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    setProfile(initial);
-    setDateFrom(initial?.dateFrom || '');
-    setDateTo(initial?.dateTo || '');
-    setProfileError(null);
-    autoLoadKey.current = '';
-  }, [initial, runId]);
-
-  useEffect(() => {
-    if (profile?.available || autoLoadKey.current === runId) return;
-    autoLoadKey.current = runId;
-    loadProfile('', '');
-  }, [profile?.available, runId]);
-
-  const resetRange = () => {
-    const from = initial?.dateFrom || '';
-    const to = initial?.dateTo || '';
-    setDateFrom(from);
-    setDateTo(to);
-    loadProfile(from, to);
-  };
-
-  if (!profile?.available) {
-    return (
-      <div className="chart-card">
-        <div className="section-title"><Activity size={18} />因子值分布诊断</div>
-        {profileError && <div className="global-error">{profileError}</div>}
-        <div className="table-empty">本次回测没有可展示的因子值 profiling 数据</div>
-        <div className="table-controls">
-          <button className="secondary-button" onClick={() => loadProfile('', '')} disabled={loading}>
-            <RotateCw size={15} className={loading ? 'spin' : ''} />重新加载
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const histogram = profile.histogram || [];
-  const ecdf = profile.ecdf || [];
-  const timeseries = profile.timeseries || [];
-  const autocorrelation = profile.autocorrelation || [];
-  const turnover = profile.turnover || [];
-  const summary = profile.summary || {};
-
-  return (
-    <div className="profiling-panel">
-      <div className="table-header">
-        <div>
-          <div className="section-title"><Activity size={18} />因子值分布诊断</div>
-          <div className="holding-subtitle">{profile.dateFrom || '-'} 至 {profile.dateTo || '-'}</div>
-        </div>
-        <div className="table-controls">
-          <LabeledInlineInput label="开始" type="date" value={dateFrom} onChange={setDateFrom} />
-          <LabeledInlineInput label="结束" type="date" value={dateTo} onChange={setDateTo} />
-          <button className="secondary-button" onClick={() => loadProfile()} disabled={loading}>
-            <RotateCw size={15} className={loading ? 'spin' : ''} />应用
-          </button>
-          <button className="secondary-button" onClick={resetRange} disabled={loading}>全样本</button>
-        </div>
-      </div>
-      {profileError && <div className="global-error">{profileError}</div>}
-      <div className="profiling-metrics">
-        <MetricTile label="有效样本" value={summary.count} />
-        <MetricTile label="均值" value={summary.mean} />
-        <MetricTile label="标准差" value={summary.std} />
-        <MetricTile label="IQR" value={summary.iqr} />
-        <MetricTile label="缺失率" value={summary.missingRate} percent />
-        <MetricTile label="Top10%绝对值占比" value={summary.topDecileAbsShare} percent />
-      </div>
-      <div className="profiling-grid">
-        <div className="chart-card inner-chart">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[
-                {
-                  x: histogram.map((row) => row.mid),
-                  y: histogram.map((row) => row.count),
-                  type: 'bar',
-                  name: '样本数',
-                  marker: { color: '#2d66a8' },
-                  hovertemplate: '因子值 %{x}<br>样本数 %{y}<extra></extra>'
-                }
-              ]}
-              layout={baseLayout('因子值分布函数', 320, false)}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-        <div className="chart-card inner-chart">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[{
-                x: timeseries.map((row) => row.date),
-                y: timeseries.map((row) => row.coverage),
-                type: 'scatter',
-                mode: 'lines',
-                name: '覆盖率',
-                line: { color: '#2d66a8', width: 2 },
-                hovertemplate: '%{x}<br>覆盖率 %{y:.2%}<extra></extra>'
-              }]}
-              layout={{ ...baseLayout('因子覆盖率', 300, true), yaxis: { gridcolor: '#d8dde3', range: [0, 1.05], tickformat: '.0%' } }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-        <div className="chart-card inner-chart">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[{
-                x: timeseries.map((row) => row.date),
-                y: timeseries.map((row) => row.outlierRatio),
-                type: 'bar',
-                name: '极值占比',
-                marker: { color: '#8061a8' },
-                hovertemplate: '%{x}<br>极值占比 %{y:.2%}<extra></extra>'
-              }]}
-              layout={{ ...baseLayout('极值占比', 300, true), yaxis: { gridcolor: '#d8dde3', tickformat: '.1%' } }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-        <div className="chart-card inner-chart">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[{
-                x: autocorrelation.map((row) => row.lag),
-                y: autocorrelation.map((row) => row.mean),
-                error_y: {
-                  type: 'data',
-                  array: autocorrelation.map((row) => row.std),
-                  visible: true,
-                  color: '#53606f'
-                },
-                customdata: autocorrelation.map((row) => row.periods),
-                type: 'bar',
-                name: 'Rank 自相关',
-                marker: { color: '#c57935' },
-                hovertemplate: 'lag %{x}<br>均值 %{y:.4f}<br>有效期数 %{customdata}<extra></extra>'
-              }]}
-              layout={baseLayout('Rank 自相关', 300, false)}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-        <div className="chart-card inner-chart">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[{
-                x: turnover.map((row) => row.date),
-                y: turnover.map((row) => row.turnover),
-                type: 'scatter',
-                mode: 'lines',
-                name: '换手率',
-                line: { color: '#278052', width: 2 },
-                hovertemplate: '%{x}<br>换手率 %{y:.2%}<extra></extra>'
-              }]}
-              layout={{ ...baseLayout('Top 20% 换手率', 300, true), yaxis: { gridcolor: '#d8dde3', tickformat: '.0%' } }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-        <div className="chart-card inner-chart">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[
-                {
-                  x: ecdf.map((row) => row.value),
-                  y: ecdf.map((row) => row.probability),
-                  type: 'scatter',
-                  mode: 'lines',
-                  name: 'F(x)',
-                  line: { color: '#6a9f42', width: 2 },
-                  hovertemplate: '因子值 %{x}<br>累计概率 %{y:.2%}<extra></extra>'
-                }
-              ]}
-              layout={{ ...baseLayout('经验分布函数 CDF', 320, false), yaxis: { gridcolor: '#d8dde3', tickformat: '.0%' } }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-        <div className="chart-card inner-chart">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[
-                { x: timeseries.map((row) => row.date), y: timeseries.map((row) => row.mean), type: 'scatter', mode: 'lines', name: '均值', line: { color: '#2d66a8', width: 2 } },
-                { x: timeseries.map((row) => row.date), y: timeseries.map((row) => row.std), type: 'scatter', mode: 'lines', name: '标准差', yaxis: 'y2', line: { color: '#b94a48', width: 2 } }
-              ]}
-              layout={{
-                ...baseLayout('分布漂移（均值 / 标准差）', 300, true),
-                yaxis2: { overlaying: 'y', side: 'right', gridcolor: '#ffffff', zeroline: false }
-              }}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-        <div className="chart-card inner-chart">
-          <Suspense fallback={<div className="chart-loading"><Loader2 className="spin" size={18} />加载图表...</div>}>
-            <PlotView
-              data={[
-                { x: timeseries.map((row) => row.date), y: timeseries.map((row) => row.skew), type: 'scatter', mode: 'lines', name: '偏度', line: { color: '#2d66a8', width: 2 } },
-                { x: timeseries.map((row) => row.date), y: timeseries.map((row) => row.kurt), type: 'scatter', mode: 'lines', name: '峰度', line: { color: '#b94a48', width: 2 } }
-              ]}
-              layout={baseLayout('偏度 / 峰度', 300, true)}
-              config={{ displayModeBar: false, responsive: true }}
-            />
-          </Suspense>
-        </div>
-        <div className="profiling-table-card">
-          <div className="section-title">p 值对应原因子值</div>
-          <SimpleTable rows={profile.tests || []} maxHeight={236} />
-        </div>
-      </div>
-      <div className="profiling-table-card">
-        <div className="section-title">关键分位数</div>
-        <SimpleTable rows={profile.quantiles || []} maxHeight={220} />
-      </div>
-    </div>
-  );
-}
-
-function baseLayout(title: string, height: number, slider: boolean) {
-  return {
-    title: { text: title, font: { size: 15 } },
-    autosize: true,
-    height,
-    margin: { l: 46, r: 22, t: 42, b: slider ? 45 : 30 },
-    paper_bgcolor: '#ffffff',
-    plot_bgcolor: '#ffffff',
-    hovermode: 'x unified' as const,
-    xaxis: { rangeslider: slider ? { visible: true, thickness: 0.08 } : undefined, gridcolor: '#d8dde3' },
-    yaxis: { gridcolor: '#d8dde3', zerolinecolor: '#87909a' },
-    showlegend: true,
-    legend: { orientation: 'h' as const, x: 0, y: 1.12 }
-  };
-}
-
-function RebalanceHoldings({ records }: { records: Array<Record<string, number | string | null>> }) {
-  const [selectedDate, setSelectedDate] = useState('');
-  const [query, setQuery] = useState('');
-
-  const grouped = useMemo(() => {
-    const map = new Map<string, Array<Record<string, number | string | null>>>();
-    records.forEach((record) => {
-      const date = asString(record.date);
-      if (!date) return;
-      if (!map.has(date)) map.set(date, []);
-      map.get(date)!.push(record);
-    });
-    map.forEach((rows) => {
-      rows.sort((a, b) => asNumber(a.rank, 0) - asNumber(b.rank, 0));
-    });
-    return map;
-  }, [records]);
-
-  const dates = useMemo(() => Array.from(grouped.keys()).sort(), [grouped]);
-  const activeDate = selectedDate && grouped.has(selectedDate) ? selectedDate : dates[dates.length - 1] || '';
-  const rows = (grouped.get(activeDate) || []).filter((row) => {
-    const text = `${row.code ?? ''} ${row.name ?? ''}`.toLowerCase();
-    return text.includes(query.toLowerCase());
-  });
-  const totalWeight = rows.reduce((sum, row) => sum + Math.abs(asNumber(row.weight, 0)), 0);
-
-  return (
-    <div className="holding-panel">
-      <div className="table-header">
-        <div>
-          <div className="section-title"><Table2 size={18} />调仓日三维持仓列表</div>
-          <div className="holding-subtitle">时间轴 / 持股代码与中文名称 / 因子值</div>
-        </div>
-        <div className="table-controls">
-          <SearchInput value={query} onChange={setQuery} placeholder="搜索代码/名称" />
-        </div>
-      </div>
-
-      {!records.length ? (
-        <div className="table-empty">无调仓持仓数据</div>
-      ) : (
-        <div className="holding-layout">
-          <div className="rebalance-timeline">
-            {dates.map((date) => {
-              const count = grouped.get(date)?.length || 0;
-              return (
-                <button
-                  key={date}
-                  className={`timeline-item ${date === activeDate ? 'active' : ''}`}
-                  onClick={() => setSelectedDate(date)}
-                >
-                  <span>{date}</span>
-                  <strong>{count}</strong>
-                </button>
-              );
-            })}
-          </div>
-          <div className="holding-detail">
-            <div className="holding-summary">
-              <strong>{activeDate}</strong>
-              <span>{rows.length} 只持仓</span>
-              <span>权重合计 {formatPercent(totalWeight)}</span>
-            </div>
-            <div className="table-wrap holding-table-wrap">
-              <table className="holding-table">
-                <thead>
-                  <tr>
-                    <th>序号</th>
-                    <th>股票代码</th>
-                    <th>中文名称</th>
-                      <th>方向</th>
-                      <th>权重</th>
-                    <th>因子值</th>
-                    <th>分组</th>
-                    <th>信号日</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => (
-                    <tr key={`${row.date}-${row.code}`}>
-                      <td>{formatCell(row.rank)}</td>
-                      <td>{asString(row.code)}</td>
-                      <td>{asString(row.name)}</td>
-                      <td>{asString(row.side, asNumber(row.weight, 0) < 0 ? 'short' : 'long')}</td>
-                      <td>{formatPercent(asNumber(row.weight, 0))}</td>
-                      <td>{formatFactor(row.factorValue)}</td>
-                      <td>{formatCell(row.group)}</td>
-                      <td>{asString(row.signalDate, '-')}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {!rows.length && <div className="table-empty">无匹配持仓</div>}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function formatPercent(value: number) {
-  if (!Number.isFinite(value)) return '-';
-  return `${(value * 100).toFixed(2)}%`;
-}
-
-function formatFactor(value: unknown) {
-  if (value === null || value === undefined || value === '') return '-';
-  const num = Number(value);
-  if (!Number.isFinite(num)) return String(value);
-  if (Math.abs(num) >= 100) return num.toFixed(2);
-  if (Math.abs(num) >= 1) return num.toFixed(4);
-  return num.toFixed(6);
-}
-
-function Downloads({ result }: { result: RunResult }) {
-  const resultClient = useResultClient();
-  const entries = Object.entries(result.downloads).filter(([, item]) => item.exists);
-  if (!entries.length) return null;
-  return (
-    <div className="download-row">
-      {entries.map(([kind]) => (
-        <a key={kind} className="secondary-button" href={resultClient.downloadUrl(result.run.run_id, kind)}>
-          <Download size={15} />
-          下载 {kind}
-        </a>
-      ))}
-    </div>
-  );
-}
-
-function Trades({ runId, result }: { runId: string | null; result: RunResult | null }) {
+function Trades({ runId, result }: { runId: string | null; result: ResultSummary | null }) {
   const [direction, setDirection] = useState('全部');
   if (!result) return <Waiting state={null} />;
   return (
@@ -2538,7 +1490,7 @@ function Trades({ runId, result }: { runId: string | null; result: RunResult | n
   );
 }
 
-function Positions({ runId, result }: { runId: string | null; result: RunResult | null }) {
+function Positions({ runId, result }: { runId: string | null; result: ResultSummary | null }) {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   if (!result) return <Waiting state={null} />;
@@ -2606,20 +1558,20 @@ function ResultTable({
     setPage(1);
   }, [debouncedQuery, filterKey, dateKey]);
 
-  const load = () => {
+  const [revision, setRevision] = useState(0);
+  const load = () => setRevision(v => v + 1);
+  useEffect(() => {
     if (!runId) return;
-    setLoading(true);
-    setTableError(null);
-    resultClient
-      .table(runId, kind, { page, size, query: debouncedQuery, filters, dateFrom, dateTo })
-      .then(setData)
-      .catch((err) => setTableError(err instanceof Error ? err.message : String(err)))
-      .finally(() => setLoading(false));
-  };
+    const abort = new AbortController();
+    setLoading(true); setTableError(null); setData(null);
+    resultClient.table(runId, kind, { page, size, query: debouncedQuery, filters, dateFrom, dateTo }, abort.signal)
+      .then(next => { if (!abort.signal.aborted) setData(next); })
+      .catch(err => { if (!abort.signal.aborted) setTableError(err instanceof Error ? err.message : String(err)); })
+      .finally(() => { if (!abort.signal.aborted) setLoading(false); });
+    return () => abort.abort();
+  }, [resultClient, runId, kind, page, size, debouncedQuery, filterKey, dateKey, revision]);
 
-  useEffect(load, [runId, kind, page, size, debouncedQuery, filterKey, dateKey]);
-
-  const columns = meta.columns;
+  const columns = data?.columns || meta.columns;
   const visible = columns.filter((column) => !hidden.has(column));
   const toggle = (column: string) =>
     setHidden((prev) => {
@@ -2758,3 +1710,5 @@ function Waiting({ state }: { state: RunState | null }) {
 }
 
 export default App;
+
+function formatPercent(value: number) { return Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : "—"; }

@@ -8,6 +8,10 @@ import sys
 import threading
 import traceback
 import uuid
+import time
+
+from betalens.analyst.chart_resources import (MemorySource, FileSource, SourceRef, ResourceCache,
+    chart_catalog, live_metrics, build_resource, encode, source_table_page)
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -17,7 +21,7 @@ from typing import Any
 from betalens.factor.config import section, write_yaml_config, experiment_export_settings as export_settings
 from betalens.paths import runtime_directory
 
-from .factors import FACTOR_ROOT, get_factor_config, load_factor_module
+from .factors import get_factor_config, load_factor_module
 from .schemas import RunRequest, RunState, RunStatus
 
 RUNTIME_ROOT = runtime_directory()
@@ -45,7 +49,7 @@ def _presentation_factor_values(values: Any) -> Any:
         "factor_value": ("factor_value", "因子值"),
         "group": ("group", "分组"),
     }
-    result = values.copy()
+    result = values.copy(deep=False)
     for canonical, candidates in aliases.items():
         source = next((name for name in candidates if name in values.columns), None)
         if source is None:
@@ -111,8 +115,12 @@ class DashboardRun:
         self.factor_dir: str = ""
         self.output_dir: str = ""
         # 巨表落 parquet 后释放 bt,这里缓存可 JSON 化的结果与各表元数据/路径
-        self.payload: dict[str, Any] | None = None
-        self.table_meta: dict[str, dict[str, Any]] = {}
+        self.summary: dict[str, Any] | None = None
+        self.source_ready = False
+        self.export_pending = True
+        self.presentation_error: str | None = None
+        self.cancelled = threading.Event()
+        self.source_ref = SourceRef("snapshot", str(_CACHE_ROOT / self.run_id), self.run_id)
         self.cache_dir: Path = _CACHE_ROOT / self.run_id
         self._log_parts: list[str] = []
         self._log_len = 0
@@ -128,14 +136,12 @@ class DashboardRun:
         with self._lock:
             return "".join(self._log_parts)
 
-    def table_path(self, kind: str) -> Path:
-        return self.cache_dir / f"{kind}.parquet"
-
     def factor_values_path(self) -> Path:
         return self.cache_dir / "factor_values.parquet"
 
     def cleanup(self) -> None:
         # LRU 淘汰时调用,删掉该 run 的 parquet 临时目录
+        self.cancelled.set()
         shutil.rmtree(self.cache_dir, ignore_errors=True)
 
     def mark_started(self) -> None:
@@ -183,6 +189,8 @@ class RunManager:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dashboard-run")
         # dump_to_excel 较慢,放到独立后台线程,不阻塞回测线程出结果
         self._dump_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dashboard-dump")
+        self._presentation_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dashboard-snapshot")
+        self.charts = ResourceCache()
 
     def create(self, request: RunRequest) -> DashboardRun:
         run = DashboardRun(request)
@@ -194,6 +202,7 @@ class RunManager:
                 _, old = self._runs.popitem(last=False)
                 evicted.append(old)
         for old in evicted:
+            self.charts.invalidate(old.source_ref)
             old.cleanup()
         self._executor.submit(self._execute, run)
         return run
@@ -209,6 +218,7 @@ class RunManager:
                 run.finished_at = datetime.now(timezone.utc)
                 run.error = "run cleared"
                 run.append_log("\n[dashboard] run cleared\n")
+            self.charts.invalidate(run.source_ref)
             run.cleanup()
             cleared += 1
 
@@ -227,6 +237,8 @@ class RunManager:
         return run
 
     def _execute(self, run: DashboardRun) -> None:
+        if run.cancelled.is_set():
+            return
         run.mark_started()
         try:
             run.append_log("[dashboard] resolving factor config\n")
@@ -269,6 +281,8 @@ class RunManager:
                 if entrypoint is None:
                     raise ValueError("Factor must expose run_from_config(config_path, *, run_id, output_dir)")
                 result = entrypoint(run_config_path, run_id=run.run_id, output_dir=output_dir)
+            if run.cancelled.is_set():
+                return
             run.experiment_export = result.experiment_export or {"status": "disabled"}
             run.append_log("[dashboard] pipeline returned, serializing result\n")
             run.result = result
@@ -289,46 +303,36 @@ class RunManager:
                 )
             run.append_log("[dashboard] analyst ready\n")
 
-            # 巨表落 parquet → 缓存可 JSON 化 payload → 释放 bt(省内存)→ 后台异步写 dump
-            run.append_log("[dashboard] persisting tables\n")
-            self._persist_tables(run)
-            run.append_log("[dashboard] tables persisted\n")
-            bt = run.backtest
-            pit_validation = getattr(result, "pit_validation", None)
-            neutralize_stats = getattr(result, "neutralize_stats", None)
-            chart_data = getattr(result, "chart_data", None)
-            from .serialization import build_result_payload, write_factor_values_parquet
-
-            run.append_log("[dashboard] writing factor_values parquet\n")
-            write_factor_values_parquet(factor_values, run.factor_values_path())
-            name = run.name
-            out_dir = output_dir
-            run.append_log("[dashboard] building result payload\n")
-            run.payload = build_result_payload(
-                run,
-                run.table_meta,
-                factor_values,
-                pit_validation=pit_validation,
-                neutralize_stats=neutralize_stats,
-                chart_data=chart_data,
-            )
-            run.append_log("[dashboard] marking run completed\n")
+            started = time.perf_counter()
+            source = MemorySource(run.backtest, factor_values, getattr(result, "chart_data", None),
+                getattr(run.analyst, "_name_map", None),
+                {key: getattr(result, key, None) for key in ("pit_validation", "neutralize_stats")})
+            strategy = str(section(run_config, "meta").get("strategy_type", "cross_sectional"))
+            run.summary = {
+                "schemaVersion": 1, "run": run.to_state().model_dump(),
+                "factor": {"class": run.factor_class, "name": run.name,
+                    "parameters": run.parameters, "compute_kwargs": run.compute_kwargs},
+                "metrics": live_metrics(run.analyst), "chartCatalog": chart_catalog(strategy),
+                "executionPolicy": getattr(run.backtest, "execution_policy", None),
+                "calculationVersion": getattr(run.backtest, "calculation_version", None),
+                "availability": {"raw": True},
+                "tables": {kind: {"total": 0, "columns": []} for kind in TABLE_KINDS},
+            }
+            # Prime the tiny first chart before background snapshot/table work.
+            options = dict(date_from=None, date_to=None, width=1200, page=1, size=50, date=None)
+            self.charts.put(self.charts.key(run.source_ref, "timingNav" if strategy == "timing" else "nav", options),
+                encode(build_resource(source, "timingNav" if strategy == "timing" else "nav", **options)))
+            if run.cancelled.is_set():
+                self.charts.invalidate(run.source_ref)
+                run.backtest = run.result = run.analyst = None
+                return
             run.mark_completed()
-            run.payload["run"] = run.to_state().model_dump()
-            run.backtest = None
-            run.result = None
-            run.analyst = None
-            self._dump_executor.submit(
-                self._dump_excel,
-                bt,
-                out_dir,
-                name,
-                factor_values,
-                pit_validation,
-                neutralize_stats,
-            )
+            run.summary["run"] = run.to_state().model_dump()
+            run.append_log(f"[presentation] summary ready in {time.perf_counter() - started:.3f}s\n")
+            self._presentation_executor.submit(self._prepare_source, run, source, result)
         except Exception as exc:
-            run.mark_failed(exc)
+            if not run.cancelled.is_set():
+                run.mark_failed(exc)
 
     @staticmethod
     def _build_run_config(factor_cfg: dict[str, Any], run: DashboardRun, output_dir: Path) -> dict[str, Any]:
@@ -443,15 +447,6 @@ class RunManager:
         )
         return flat
 
-    def _persist_tables(self, run: DashboardRun) -> None:
-        from .serialization import build_table, write_table_parquet
-
-        for kind in TABLE_KINDS:
-            run.append_log(f"[dashboard] building {kind} table\n")
-            rows = build_table(run.backtest, kind)
-            run.append_log(f"[dashboard] writing {kind} table rows={len(rows)}\n")
-            run.table_meta[kind] = write_table_parquet(rows, run.table_path(kind))
-
     @staticmethod
     def _dump_excel(
         bt: Any,
@@ -474,55 +469,70 @@ class RunManager:
             import logging
             logging.getLogger(__name__).exception('回测明细导出失败: %s', name)
 
-    def serialize_result(self, run_id: str) -> dict[str, Any]:
+    def _prepare_source(self, run, source, result):
+        started = time.perf_counter()
+        bt = run.backtest
+        try:
+            if source.save(run.cache_dir, run.cancelled.is_set) and not run.cancelled.is_set():
+                run.source_ready = True
+                run.append_log(f"[presentation] snapshot ready in {time.perf_counter() - started:.3f}s\n")
+                self._dump_executor.submit(self._prepare_download, run, bt, Path(run.output_dir), run.name,
+                    source.factor_values, getattr(result, "pit_validation", None), getattr(result, "neutralize_stats", None))
+        except Exception as exc:
+            run.presentation_error = str(exc)
+            run.export_pending = False
+            run.append_log(f"[presentation] snapshot failed: {exc}\n")
+        finally:
+            run.backtest = run.result = run.analyst = None
+            if run.cancelled.is_set():
+                shutil.rmtree(run.cache_dir, ignore_errors=True)
+
+    def _prepare_download(self, run, *args):
+        try:
+            if not run.cancelled.is_set():
+                self._dump_excel(*args)
+        finally:
+            run.export_pending = False
+
+    def summary_result(self, run_id):
         from .serialization import build_downloads
-
         run = self.get(run_id)
-        if run.payload is None:
+        if run.summary is None:
             raise ValueError(f"run is {run.status}")
-        payload = dict(run.payload)
-        # downloads 实时探测磁盘(dump 是异步写的,可能稍后才出现)
-        payload["downloads"] = build_downloads(Path(run.output_dir or run.factor_dir), run.name)
-        return payload
+        return {**run.summary, "downloads": build_downloads(Path(run.output_dir or run.factor_dir), run.name),
+                "presentation": {"ready": run.source_ready, "error": run.presentation_error, "exportPending": run.export_pending}}
 
-    def table_page(
-        self,
-        run_id: str,
-        kind: str,
-        page: int,
-        size: int,
-        query: str | None = None,
-        filters: dict[str, str] | None = None,
-        date_from: str | None = None,
-        date_to: str | None = None,
-    ) -> dict[str, Any]:
-        from .serialization import read_table_page
-
+    def chart(self, run_id, chart_id, **options):
         run = self.get(run_id)
-        if run.payload is None:
-            raise ValueError(f"run is {run.status}")
-        return read_table_page(
-            run.table_path(kind),
-            page=page,
-            size=size,
-            query=query,
-            filters=filters,
-            date_from=date_from,
-            date_to=date_to,
-        )
+        key = self.charts.key(run.source_ref, chart_id, options)
+        with self.charts.lock:
+            primed = self.charts.entries.get(key)
+        if primed is not None:
+            return primed
+        if run.presentation_error:
+            raise RuntimeError(run.presentation_error)
+        if not run.source_ready:
+            return None
+        return self.charts.get(run.source_ref, chart_id, **options)
 
-    def factor_profile(
-        self,
-        run_id: str,
-        date_from: str | None = None,
-        date_to: str | None = None,
-    ) -> dict[str, Any]:
-        from .serialization import read_factor_profile
-
+    def table_page(self, run_id, kind, page, size, query=None, filters=None, date_from=None, date_to=None):
         run = self.get(run_id)
-        if run.payload is None:
-            raise ValueError(f"run is {run.status}")
-        return read_factor_profile(run.factor_values_path(), date_from=date_from, date_to=date_to)
+        if run.presentation_error:
+            raise RuntimeError(run.presentation_error)
+        if not run.source_ready:
+            raise ValueError("presentation snapshot is preparing")
+        source = FileSource(run.source_ref)
+        try:
+            return source_table_page(source, kind, page=page, size=size, query=query,
+                filters=filters, date_from=date_from, date_to=date_to)
+        finally:
+            source.close()
+
+    def close(self):
+        self._executor.shutdown(wait=True, cancel_futures=True)
+        self._presentation_executor.shutdown(wait=True, cancel_futures=True)
+        self._dump_executor.shutdown(wait=True, cancel_futures=True)
+        self.charts.close()
 
 
 manager = RunManager()

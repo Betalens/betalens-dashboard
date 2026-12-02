@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 import pytest
 if not os.environ.get("BETALENS_FACTOR_ROOT"):
     pytest.skip("requires explicit BETALENS_FACTOR_ROOT and research installation", allow_module_level=True)
@@ -183,10 +184,10 @@ def test_exported_result_can_be_viewed_over_http(config, tmp_path, monkeypatch):
     with TestClient(create_app(tmp_path / "experiments")) as client:
         catalog = client.get("/api/catalog").json()
         assert catalog["items"][0]["key"] == "alpha101:ALPHA12:cross_sectional"
-        response = client.get(f"/api/experiments/{result.experiment_export['experiment_id']}/result")
+        response = client.get(f"/api/experiments/{result.experiment_export['experiment_id']}/summary")
         assert response.status_code == 200, response.text
         assert response.json()["availability"]["raw"] is True
-        assert response.json()["charts"]["nav"]
+        assert response.json()["chartCatalog"][0]["id"] == "nav"
 
 
 def test_dashboard_exports_before_releasing_result(config, tmp_path, monkeypatch):
@@ -206,16 +207,21 @@ def test_dashboard_exports_before_releasing_result(config, tmp_path, monkeypatch
         with archived_names({"000001.SZ": "测试证券"}):
             manager._execute(run)
         assert run.status == "completed", run.error
+        deadline = time.monotonic() + 10
+        while not run.source_ready and not run.presentation_error and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert run.source_ready, run.presentation_error
+        manager._presentation_executor.shutdown(wait=True)
         assert run.backtest is None and run.result is None
-        assert run.payload["run"]["experiment_export"]["status"] == "saved"
+        assert run.summary["run"]["experiment_export"]["status"] == "saved"
         assert Path(run.output_dir) == tmp_path / "runs/alpha101/ALPHA12" / run.run_id
-        assert run.table_path("positions").exists()
+        assert (run.cache_dir / "source.json").exists()
+        assert (run.cache_dir / "position.parquet").exists()
         run.cleanup()
         assert (Path(run.output_dir) / "experiment_export.json").exists()
         assert (tmp_path / "experiments").is_dir()
     finally:
-        manager._executor.shutdown(wait=True)
-        manager._dump_executor.shutdown(wait=True)
+        manager.close()
 
 
 @pytest.mark.parametrize("value", ["false", 0, None])

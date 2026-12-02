@@ -1,4 +1,5 @@
 import copy
+import time
 from pathlib import Path
 import runpy
 from types import SimpleNamespace
@@ -86,16 +87,22 @@ def test_execution_delegates_with_matching_identity_and_absolute_outputs(researc
         assert output == tmp_path / "runtime/runs/demo/SAMPLE" / run.run_id
         assert effective["run"]["output_dir"] == str(output)
         assert (output / "run_config.yaml").is_file()
+        deadline = time.monotonic() + 10
+        while not run.source_ready and not run.presentation_error and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert run.source_ready, run.presentation_error
+        assert run.summary["chartCatalog"]
         if with_research_values:
             stored = pd.read_parquet(run.factor_values_path())
             assert stored.columns.is_unique
             assert len(stored) == len(factor_values)
             assert stored["factor_value"].tolist() == factor_values["因子值"].tolist()
-            assert run.payload["charts"]["profiling"]["summary"]["count"] == len(factor_values)
+            from betalens.analyst.chart_resources import FileSource, build_resource
+            profile = build_resource(FileSource(run.source_ref), "profiling")
+            assert profile["profile"]["summary"]["count"] == len(factor_values)
             assert "信号日" in factor_values  # The pipeline's research output is not mutated.
     finally:
-        manager._executor.shutdown(wait=True)
-        manager._dump_executor.shutdown(wait=True)
+        manager.close()
 
 
 def test_factor_value_alias_selection_preserves_research_and_timing_fields():
@@ -128,3 +135,40 @@ def test_missing_checkout_has_explicit_configuration_error(tmp_path, monkeypatch
     with pytest.raises(ConfigError, match="BETALENS_FACTOR_ROOT"):
         factors.discover_factors()
     factors.clear_factor_cache()
+
+
+def test_summary_and_first_chart_are_ready_while_snapshot_is_pending(research, monkeypatch):
+    from concurrent.futures import Future
+    from betalens.analyst import Analyst
+    fixtures = runpy.run_path(str(Path(__file__).parent / "fixtures/experiments.py"))
+    bt = fixtures["bt"]()
+    result = SimpleNamespace(backtest=bt, analyst=Analyst.from_backtest(bt),
+        factor_values=None, experiment_export={"status": "disabled"})
+    monkeypatch.setattr(runs, "load_factor_module", lambda _: SimpleNamespace(FactorPipeline=object,
+        run_from_config=lambda *a, **kw: result))
+    manager = runs.RunManager()
+    executor = manager._presentation_executor
+    queued = []
+    monkeypatch.setattr(manager, "_presentation_executor", SimpleNamespace(
+        submit=lambda *args: queued.append(args) or Future(), shutdown=lambda **kw: None))
+    run = runs.DashboardRun(RunRequest(factor_class="demo", name="SAMPLE"))
+    manager._runs[run.run_id] = run
+    try:
+        manager._execute(run)
+        assert run.status == "completed", run.error
+        assert manager.summary_result(run.run_id)["presentation"]["ready"] is False
+        options = dict(date_from=None, date_to=None, width=1200, page=1, size=50, date=None)
+        import json
+        assert json.loads(manager.chart(run.run_id, "nav", **options))["columns"]["nav"] == bt.nav.tolist()
+        assert not run.cache_dir.exists()
+        assert len(queued) == 1
+        manager.clear()
+        # An already queued snapshot cannot recreate files after clear.
+        callback, *args = queued[0]
+        callback(*args)
+        assert not run.cache_dir.exists()
+        assert not manager.charts.entries
+        assert run.backtest is None and run.result is None
+    finally:
+        executor.shutdown(wait=True)
+        manager.close()

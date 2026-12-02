@@ -45,59 +45,18 @@ export type Metric = {
   group?: string;
 };
 
-export type TimingPayload = {
-  metrics: Metric[];
-  charts: {
-    navPrice: Array<Record<string, number | string | null>>;
-    tradeMarkers: Array<Record<string, number | string | null>>;
-    position: Array<Record<string, number | string | null>>;
-    drawdown: Array<Record<string, number | string | null>>;
-    dailyPnl: Array<Record<string, number | string | null>>;
-    tradeReturns: Array<Record<string, number | string | null>>;
-    predictionScatter: Array<Record<string, number | string | null>>;
-    openForwardReturns: Array<Record<string, number | string | null>>;
-  };
-  tables: {
-    tradeSegments: Array<Record<string, unknown>>;
-    prediction: Array<Record<string, unknown>>;
-  };
-};
-
-export type RunResult = {
-  executionPolicy?: {suspension?: string; unknown?: string; delist_policy?: string; delist_untradable?: string; uses_hindsight?: boolean};
-  executionBlocks?: Array<Record<string, unknown>>;
-  delistEvents?: Array<Record<string, unknown>>;
-  valuationAdjustments?: Array<Record<string, unknown>>;
+export type ResultSummary = {
+  schemaVersion: number;
+  chartCatalog: Array<{ id: string; title: string }>;
+  availability: { raw: boolean; metric_basis?: string; capture_error?: unknown };
+  executionPolicy?: { suspension?: string; unknown?: string; uses_hindsight?: boolean };
+  calculationVersion?: string;
   run: RunState;
-  factor: {
-    class: string;
-    name: string;
-    parameters: Record<string, unknown>;
-    compute_kwargs: Record<string, unknown>;
-  };
+  factor: { class: string; name: string; parameters: Record<string, unknown>; compute_kwargs: Record<string, unknown> };
   metrics: Metric[];
-  timing: TimingPayload;
-  charts: {
-    nav: Array<Record<string, number | string>>;
-    drawdown: Array<Record<string, number | string>>;
-    dailyPnl: Array<Record<string, number | string>>;
-    dailyAmount: Array<Record<string, number | string>>;
-    positionWeight: Array<Record<string, number | string>>;
-    rebalanceHoldings: Array<Record<string, number | string | null>>;
-    groupNav: Array<Record<string, number | string | null>>;
-    tradePairs: Array<Record<string, number | string | null>>;
-    annualTrade: Array<Record<string, number | string | null>>;
-    profiling: FactorProfiling;
-  };
-  tables: {
-    trades: TableMeta;
-    positions: TableMeta;
-  };
-  diagnostics?: {
-    pitValidation: Array<Record<string, unknown>>;
-    neutralizeStats: Array<Record<string, unknown>>;
-  };
+  tables: { trades: TableMeta; positions: TableMeta };
   downloads: Record<string, { path: string | null; exists: boolean }>;
+  presentation?: { ready: boolean; exportPending?: boolean; error?: string | null };
 };
 
 export type TableMeta = {
@@ -106,6 +65,7 @@ export type TableMeta = {
 };
 
 export type TablePage = {
+  columns: string[];
   rows: Array<Record<string, unknown>>;
   total: number;
   page: number;
