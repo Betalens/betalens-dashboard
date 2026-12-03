@@ -122,7 +122,7 @@ export function FactorHistory({ factor, initialId, favoriteGroupId, onClearGroup
   const [records, setRecords] = useState<Dict[]>([]);
   const [selected, setSelected] = useState(initialId || '');
   const [scope, setScope] = useState('total');
-  const [detailTab, setDetailTab] = useState('config');
+  const [detailTab, setDetailTab] = useState('result');
   const history = useApi<{ items: Dict[]; total: number }>(url(favoriteGroupId ? `/api/favorites/${favoriteGroupId}/records` : `/api/factors/${factor.id}/history`, { page, page_size: 200 }));
   useEffect(() => { if (history.data) { setRecords(prev => [...prev, ...history.data!.items.filter(r => !prev.some(p => p.id === r.id))]); if (!selected && history.data.items.length) setSelected(history.data.items[0].id); } }, [history.data]);
   const experiment = useApi<Dict>(selected ? `/api/experiments/${selected}` : null);

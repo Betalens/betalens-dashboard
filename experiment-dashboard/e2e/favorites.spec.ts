@@ -22,7 +22,7 @@ test('favorites persist categories, factors, parameter groups and individual exp
   await page.getByRole('dialog').getByRole('button', { name: '保存收藏', exact: true }).click();
   await expect(page.getByRole('dialog')).not.toBeVisible();
   await page.getByRole('button', { name: '动量因子', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '计算参数', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '回测结果', exact: true })).toHaveClass('active');
   const experiment = await page.getByLabel('历次实验').inputValue();
   await page.getByRole('button', { name: '收藏参数组', exact: true }).click();
   await page.getByRole('dialog').getByLabel('收藏名称', { exact: true }).fill('20日配置');

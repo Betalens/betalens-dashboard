@@ -25,9 +25,7 @@ test('metric catalog and historical Dashboard results stay read only', async ({ 
   const history = page.getByLabel('历次实验');
   await expect(history.locator('option')).toHaveCount(2);
   const initial = await history.inputValue();
-  await expect(page.getByRole('heading', { name: '计算参数', exact: true })).toBeVisible();
-  await expect(page.locator('pre.json')).toHaveCount(0);
-  await page.getByRole('button', { name: '回测结果', exact: true }).click();
+  await expect(page.getByRole('button', { name: '回测结果', exact: true })).toHaveClass('active');
   await expect(page.locator('.dashboard-result-surface').locator('.metric-block-title')).toHaveText(['裸指标', '超额指标']);
   await page.locator('[data-resource=nav]').scrollIntoViewIfNeeded();
   await expect(page.locator('[data-resource=nav] .echart-view[data-ready=true]')).toBeVisible();
@@ -38,6 +36,8 @@ test('metric catalog and historical Dashboard results stay read only', async ({ 
   await expect(page.locator('.archive-notice')).toBeVisible();
   await history.selectOption(initial);
   await page.getByRole('button', { name: '参数配置', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '计算参数', exact: true })).toBeVisible();
+  await expect(page.locator('pre.json')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: '回测设置' })).toBeVisible();
   await page.getByRole('button', { name: '原始数据', exact: true }).click();
   await expect(page.getByRole('link', { name: 'PARQUET' })).toBeVisible();
@@ -101,8 +101,7 @@ test('timing factor uses the shared result view on a narrow screen', async ({ pa
   await expect(page.locator('.factor-metrics-table tbody tr')).toHaveCount(3);
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole('button', { name: '趋势择时', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '计算参数' })).toBeVisible();
-  await page.getByRole('button', { name: '回测结果', exact: true }).click();
+  await expect(page.getByRole('button', { name: '回测结果', exact: true })).toHaveClass('active');
   await expect(page.getByRole('button', { name: '择时概览', exact: true })).toBeVisible();
   await page.locator('[data-resource=timingNav]').scrollIntoViewIfNeeded();
   await expect(page.locator('[data-resource=timingNav] .echart-view[data-ready=true]')).toBeAttached();
@@ -123,7 +122,7 @@ test('Canvas charts load on demand, export PNG, and survive quick history switch
   });
   await page.goto('/');
   await page.getByRole('button', { name: '20日动量', exact: true }).click();
-  await page.getByRole('button', { name: '回测结果', exact: true }).click();
+  await expect(page.getByRole('button', { name: '回测结果', exact: true })).toHaveClass('active');
   const nav = page.locator('[data-resource=nav]');
   await expect(nav.locator('.echart-view[data-ready=true]')).toBeAttached();
   expect(resources.has('profiling')).toBe(false);
@@ -156,9 +155,8 @@ test('home loads SQL summaries until an experiment is opened and has no text fil
   await expect(page.locator('th[aria-sort="descending"]')).toContainText('最新实验时间');
   expect(detailRequests).toEqual([]);
   await page.getByRole('button', { name: '20日动量', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '计算参数' })).toBeVisible();
-  await expect.poll(() => detailRequests.length).toBeGreaterThan(0);
-  expect(detailRequests.some(url => /\/(summary|charts|extras|table)/.test(url))).toBe(false);
+  await expect(page.getByRole('button', { name: '回测结果', exact: true })).toHaveClass('active');
+  await expect.poll(() => detailRequests.some(url => /\/summary\?/.test(url))).toBe(true);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
