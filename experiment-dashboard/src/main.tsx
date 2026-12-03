@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ArrowDownToLine, ArrowLeft, ArrowRight, BarChart3, Check, ChevronRight,
-  Database, FlaskConical, GitCompareArrows, Layers3, Library, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
+  Database, FlaskConical, GitCompareArrows, Layers3, Library, RefreshCw, Search, SlidersHorizontal, Star } from 'lucide-react';
 import './styles.css';
 import { url, useApi } from './http';
 import { FactorCatalog, FactorHistory } from './FactorBrowser';
 import { ConfigValue } from './Parameters';
+import { FavoriteButton, FavoritesPage, FavoritesProvider, useFavorites } from './Favorites';
+import type { Favorite } from './Favorites';
 
 import ChartView from '../../dashboard/frontend/src/ChartView';
 import type { ChartModel } from '../../dashboard/frontend/src/chart-model';
@@ -18,7 +20,7 @@ type Experiment = { id: string; factor_id: string; kind: string; created_at: str
   tables: Record<string, { rows: number; columns: string[]; kind: string }>; has_raw: boolean;
   capture_error: string | null; tags: string[]; factor_snapshot?: Dict };
 type Page = { items: Experiment[]; total: number; page: number; page_size: number };
-type View = 'factors' | 'factor' | 'experiments' | 'mining' | 'compare';
+type View = 'factors' | 'factor' | 'experiments' | 'mining' | 'compare' | 'favorites';
 
 const short = (id: string) => id.slice(0, 8);
 const time = (value: string) => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai',
@@ -96,7 +98,7 @@ function ExperimentTable({ records, factorMap, selected, toggle, open }: { recor
       <td><button className="text-link" onClick={() => open(e)}>{factorMap[e.factor_id]?.name || '未命名因子'}</button><small className="block mono">{short(e.id)} · {e.kind}{e.metadata.selected ? ' · 入选' : ''}</small></td>
       <td className="parameter-cell" title={JSON.stringify(e.parameters)}>{Object.entries(e.parameters).slice(0, 4).map(([k, v]) => <span className="param" key={k}>{k} = {cell(v)}</span>)}{Object.keys(e.parameters).length === 0 && <span className="muted">见有效配置</span>}</td>
       <td>{percent(metric(e.metrics, ['年化收益', 'ann_ret_median', 'ann_ret']))}</td><td className="metric-value">{cell(metric(e.metrics, ['夏普比率', 'sharpe_median', 'sharpe']))}</td><td title={JSON.stringify(e.metadata.objective || {})}>{cell(e.metrics.objective)}</td><td>{percent(metric(e.metrics, ['最大回撤', 'max_dd_median', 'max_dd']))}</td>
-      <td><span className={'badge ' + (e.capture_error ? 'amber' : e.has_raw ? 'green' : '')}>{e.capture_error ? '捕获异常' : e.has_raw ? '含原始表' : '仅指标'}</span></td><td className="muted nowrap">{time(e.run_at || e.created_at)}<small className="block">{e.run_time_basis === 'archived_at' ? '归档时间 · 缺少运行时间' : '脚本开始运行'}</small></td><td><button className="icon-button" aria-label={'查看实验 ' + short(e.id)} onClick={() => open(e)}><ChevronRight size={17}/></button></td>
+      <td><span className={'badge ' + (e.capture_error ? 'amber' : e.has_raw ? 'green' : '')}>{e.capture_error ? '捕获异常' : e.has_raw ? '含原始表' : '仅指标'}</span></td><td className="muted nowrap">{time(e.run_at || e.created_at)}<small className="block">{e.run_time_basis === 'archived_at' ? '归档时间 · 缺少运行时间' : '脚本开始运行'}</small></td><td><div className="row"><FavoriteButton compact label={`收藏实验 ${short(e.id)}`} title={`${factorMap[e.factor_id]?.name || '实验'} · ${short(e.id)}`} target={{ kind: 'experiment', experiment_id: e.id }}/><button className="icon-button" aria-label={'查看实验 ' + short(e.id)} onClick={() => open(e)}><ChevronRight size={17}/></button></div></td>
     </tr>)}</tbody></table></div>;
 }
 
@@ -116,12 +118,15 @@ function Compare({ ids, open }: { ids: string[]; open: (e: Experiment) => void }
 }
 
 function App() {
+  const favorites = useFavorites();
   const [view, setView] = useState<View>('factors');
   const [factorId, setFactorId] = useState('');
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<string[]>([]);
   const [historyInitial, setHistoryInitial] = useState<string>();
   const [catalogRevision, setCatalogRevision] = useState(0);
+  const [catalogCategory, setCatalogCategory] = useState('');
+  const [favoriteGroupId, setFavoriteGroupId] = useState('');
   const [query, setQuery] = useState<Dict>({});
   const [draft, setDraft] = useState<Dict>({});
   const [batchId, setBatchId] = useState('');
@@ -138,23 +143,32 @@ function App() {
   }) : null);
   const heatmap = useApi<Dict>(view === 'mining' ? url('/api/mining/heatmap', { factor_id: factorId, batch_id: batchId, ...heat }) : null);
   const activeBatch = (batches.data || []).find(b => b.id === batchId);
-  function navigate(next: View) { setView(next); setPage(1); setQuery({}); setDraft({}); }
+  function navigate(next: View) { setView(next); setPage(1); setQuery({}); setDraft({}); setCatalogCategory(''); setFavoriteGroupId(''); }
   function toggle(id: string) { setSelected(v => v.includes(id) ? v.filter(s => s !== id) : v.length < 20 ? [...v, id] : v); }
   function chooseFactor(f: Factor, experimentId?: string) { setFactorId(f.id); setHistoryInitial(experimentId); navigate('factor'); }
   function openExperiment(e: Experiment) { setFactorId(e.factor_id); setHistoryInitial(e.id); navigate('factor'); }
-  const titles: Record<View, string> = { factors: '因子库', factor: selectedFactor?.name || '因子详情', experiments: '实验记录', mining: '参数挖掘', compare: '实验对比' };
-  const descriptions: Record<View, string> = { factors: '筛选与排序评价指标，进入因子查看历次实验的完整回测结果。', factor: '切换历次实验，查看与 Dashboard 同步的回测结果。', experiments: '浏览已归档的研究结果，按条件筛选，选择实验进行比较。', mining: '回看搜索阶段与窗口表现，观察参数变化带来的结果。', compare: '将不同因子、参数与批次放在同一视野中。' };
+  function openFavorite(item: Favorite) {
+    if (item.kind === 'category') { navigate('factors'); setCatalogCategory(item.category || ''); }
+    else {
+      setFactorId(item.factor_id!); setHistoryInitial(item.kind === 'experiment' ? item.experiment_id : item.latest_experiment_id);
+      navigate('factor');
+      if (item.kind === 'parameter_group') setFavoriteGroupId(item.id);
+    }
+  }
+  const titles: Record<View, string> = { factors: '因子库', factor: selectedFactor?.name || '因子详情', experiments: '实验记录', mining: '参数挖掘', compare: '实验对比', favorites: '我的收藏' };
+  const descriptions: Record<View, string> = { factors: '筛选与排序评价指标，进入因子查看历次实验的完整回测结果。', factor: '切换历次实验，查看与 Dashboard 同步的回测结果。', experiments: '浏览已归档的研究结果，按条件筛选，选择实验进行比较。', mining: '回看搜索阶段与窗口表现，观察参数变化带来的结果。', compare: '将不同因子、参数与批次放在同一视野中。', favorites: '保存关注的分类、因子和实验，用标签与备注整理研究线索。' };
   return <div className="app"><div className="workspace"><header className="topbar">
     <a className="brand" href="#" onClick={e => { e.preventDefault(); navigate('factors'); }}><span className="brand-mark">b<span>.</span></span><div><strong>betalens</strong><small>RESEARCH ARCHIVE</small></div></a>
     <nav className="main-nav" aria-label="主导航">{([
-      ['factors', Library, '因子库'], ['experiments', FlaskConical, '实验记录'], ['mining', Layers3, '参数挖掘'], ['compare', GitCompareArrows, '实验对比'],
+      ['factors', Library, '因子库'], ['experiments', FlaskConical, '实验记录'], ['mining', Layers3, '参数挖掘'], ['compare', GitCompareArrows, '实验对比'], ['favorites', Star, '我的收藏'],
     ] as const).map(([key, Icon, label]) => <button key={key} className={view === key || view === 'factor' && key === 'factors' ? 'active' : ''} onClick={() => navigate(key)}><Icon size={17}/>{label}{key === 'compare' && selected.length > 0 && <span className="nav-count">{selected.length}</span>}</button>)}</nav>
-    <div className="row topbar-actions"><span className={'connection ' + (health.error ? 'offline' : '')}><span className="status-dot"/>{health.error ? '连接失败' : '本地实验库'}</span><button className="icon-button" aria-label="刷新" onClick={() => { factors.refresh(); setCatalogRevision(v => v + 1); batches.refresh(); records.refresh(); heatmap.refresh(); health.refresh(); }}><RefreshCw size={16}/></button></div>
+    <div className="row topbar-actions"><span className={'connection ' + (health.error ? 'offline' : '')}><span className="status-dot"/>{health.error ? '连接失败' : '本地实验库'}</span><button className="icon-button" aria-label="刷新" onClick={() => { factors.refresh(); setCatalogRevision(v => v + 1); batches.refresh(); records.refresh(); heatmap.refresh(); health.refresh(); favorites.refresh(); }}><RefreshCw size={16}/></button></div>
     </header>
     <main><div className="page-heading"><div><div className="eyebrow">BETALENS / RESEARCH</div><h1>{titles[view]}</h1><p>{descriptions[view]}</p></div><span className="page-icon">{view === 'factors' ? <Library/> : view === 'mining' ? <BarChart3/> : view === 'compare' ? <GitCompareArrows/> : <FlaskConical/>}</span></div>
-      <ErrorBox error={factors.error || health.error}/>
-      {view === 'factors' && <FactorCatalog factors={factors.data || []} revision={catalogRevision} onChoose={chooseFactor}/>}
-      {view === 'factor' && selectedFactor && <FactorHistory key={factorId + ':' + (historyInitial || '')} factor={selectedFactor} initialId={historyInitial} onBack={() => navigate('factors')} renderData={(experiment, tab) => tab === 'raw' ? <RawTables experiment={experiment as Experiment}/> : <ResearchArtifacts experiment={experiment as Experiment}/>}/>}
+      <ErrorBox error={factors.error || health.error || (view !== 'favorites' ? favorites.error : '')}/>
+      {view === 'factors' && <FactorCatalog key={catalogCategory} factors={factors.data || []} category={catalogCategory} revision={catalogRevision} onChoose={chooseFactor}/>}
+      {view === 'favorites' && <FavoritesPage onOpen={openFavorite}/>}
+      {view === 'factor' && selectedFactor && <FactorHistory key={factorId + ':' + (historyInitial || '') + ':' + favoriteGroupId} factor={selectedFactor} initialId={historyInitial} favoriteGroupId={favoriteGroupId} onClearGroup={() => setFavoriteGroupId('')} onBack={() => navigate('factors')} renderData={(experiment, tab) => tab === 'raw' ? <RawTables experiment={experiment as Experiment}/> : <ResearchArtifacts experiment={experiment as Experiment}/>}/>}
       {(view === 'experiments' || view === 'mining') && <>
         <div className="scope-toolbar"><label>浏览因子范围<select aria-label="浏览因子范围" value={factorId} onChange={e => { setFactorId(e.target.value); setHistoryInitial(undefined); setPage(1); }}><option value="">全部因子</option>{(factors.data || []).map(f => <option key={f.id} value={f.id}>{f.name}{f.parent_id ? ' · 派生条目' : ''}</option>)}</select></label></div>
         {selectedFactor && <div className="context-bar"><span className="badge green">{selectedFactor.parent_id ? '派生条目' : '研究母因子'}</span><strong>{selectedFactor.name}</strong>{Object.entries(selectedFactor.locks).map(([k, v]) => <span className="param" key={k}>{k} = {cell(v)}</span>)}<button className="text-link" onClick={() => { setFactorId(''); setPage(1); }}>查看全部因子</button></div>}
@@ -181,4 +195,4 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);
+createRoot(document.getElementById('root')!).render(<React.StrictMode><FavoritesProvider><App/></FavoritesProvider></React.StrictMode>);
