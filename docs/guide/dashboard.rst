@@ -19,7 +19,8 @@ Dashboard
 因子名称和说明优先从 ``BETALENS_FACTOR_ROOT`` 中的原因子 YAML 读取，
 找不到源文件时使用归档配置或已注册元信息。中文名建议设置 ``meta.display_name``，
 也兼容 ``name_zh/name_cn/cn_name/chinese_name``；说明依次使用
-``meta.description``、``meta.logic`` 和已有说明。缺少中文名会显示提示。
+``meta.description``、``meta.logic`` 和已有说明。首页悬停因子名称可查看说明，不单独占列。
+缺少中文名会显示提示。
 历史参数始终来自所选实验的有效配置快照，默认按计算、回测、权重、预处理、
 输入和元信息分块展示；嵌套对象与数组可展开，不展示 JSON 原文。
 

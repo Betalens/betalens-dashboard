@@ -42,7 +42,7 @@ export function FactorCatalog({ factors, revision, category, onChoose }: {
   const metrics = response.data?.metrics || [];
   const visible = metrics.filter(metric => columns.includes(metric.key));
   const optional: ColumnSpec[] = [{ key: 'strategy_type', label: '策略' }, { key: 'entry_type', label: '条目' }];
-  const specs: ColumnSpec[] = [{ key: 'name', label: '因子名称' }, { key: 'description', label: '因子说明' }, { key: 'category', label: '分类' },
+  const specs: ColumnSpec[] = [{ key: 'name', label: '因子名称' }, { key: 'category', label: '分类' },
     { key: 'experiment_count', label: '实验数', format: 'number' }, { key: 'latest_run_at', label: '最新实验时间' }, ...metrics, ...optional];
   const setFilter = (key: string, value?: ColumnRule) => { setFilters(prev => { const next = { ...prev }; if (value === undefined) delete next[key]; else next[key] = value; return next; }); setPage(1); setActiveColumn(undefined); };
   function header(spec: ColumnSpec) {
@@ -74,9 +74,9 @@ export function FactorCatalog({ factors, revision, category, onChoose }: {
       <label>股票池<select aria-label="股票池" value={query.universe || ''} onChange={e => { setQuery({ ...query, universe: e.target.value }); setPage(1); }}><option value="">全部</option>{response.data?.universes.map(f => <option key={f}>{f}</option>)}</select></label>
     </div>}
     {response.error && <div role="alert" className="error">{response.error}</div>}
-    <div className="table-wrap"><table className="factor-metrics-table"><thead><tr>{specs.slice(0, 5).map(header)}{optional.filter(s => columns.includes(s.key)).map(header)}{visible.map(header)}<th>指标口径 / 来源</th><th/></tr></thead>
-      <tbody>{response.data?.items.map(row => <tr key={row.id}><td><div className="catalog-name-row"><button className="factor-name-link" onClick={() => onChoose(row, row.source?.experiment_id)}>{row.name}</button><FavoriteButton compact label={`收藏因子 ${row.name}`} title={row.name} target={{ kind: 'factor', factor_id: row.id }}/></div><small className="block mono">{row.key} {row.parent_id && <span className="badge green">派生</span>}</small>{row.metadata.display_name_missing && <span className="missing-name">未配置中文名</span>}</td>
-        <td className="factor-description" title={row.description}>{row.description || <span className="muted">未配置说明</span>}</td><td><div className="category-favorite"><span>{row.category || '—'}</span>{row.category && <FavoriteButton compact label={`收藏分类 ${row.category}`} title={`${row.category} · 因子分类`} target={{ kind: 'category', category: row.category }}/>}</div></td><td className="catalog-number">{row.experiment_count}</td>
+    <div className="table-wrap"><table className="factor-metrics-table"><thead><tr>{specs.slice(0, 4).map(header)}{optional.filter(s => columns.includes(s.key)).map(header)}{visible.map(header)}<th>指标口径 / 来源</th><th/></tr></thead>
+      <tbody>{response.data?.items.map(row => <tr key={row.id}><td><div className="catalog-name-row"><button className="factor-name-link" title={row.description || '未配置说明'} onClick={() => onChoose(row, row.source?.experiment_id)}>{row.name}</button><FavoriteButton compact label={`收藏因子 ${row.name}`} title={row.name} target={{ kind: 'factor', factor_id: row.id }}/></div><small className="block mono">{row.key} {row.parent_id && <span className="badge green">派生</span>}</small>{row.metadata.display_name_missing && <span className="missing-name">未配置中文名</span>}</td>
+        <td><div className="category-favorite"><span>{row.category || '—'}</span>{row.category && <FavoriteButton compact label={`收藏分类 ${row.category}`} title={`${row.category} · 因子分类`} target={{ kind: 'category', category: row.category }}/>}</div></td><td className="catalog-number">{row.experiment_count}</td>
         <td className="latest-experiment-time">{row.latest_run_at ? <>{timestamp(row.latest_run_at)}<small className="block">{row.latest_run_basis === 'archived_at' ? '归档时间 · 缺少运行时间' : '脚本开始运行'}</small></> : '—'}</td>
         {optional.filter(s => columns.includes(s.key)).map(s => <td key={s.key}>{s.key === 'entry_type' ? row.parent_id ? '派生条目' : '研究母因子' : row.strategy_type === 'timing' ? '择时策略' : '截面因子'}</td>)}
         {visible.map(m => <td className="catalog-number" key={m.key} title={row.metric_keys[m.key] || '未归档此项指标'}>{valueText(row.metrics[m.key], m.format)}</td>)}
