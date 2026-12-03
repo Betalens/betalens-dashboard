@@ -166,6 +166,8 @@ def test_export_roundtrip_idempotency_and_failure_preserve_result(config, tmp_pa
         assert store.factors()[0]["key"] == "alpha101:ALPHA12:cross_sectional"
         pd.testing.assert_series_equal(store.read_table(identity, "nav"), result.backtest.nav)
         assert store.get(identity)["metadata"]["source_hash"]
+        assert store.get(identity)["metadata"]["run_started_at"]
+        assert store.get(identity)["metadata"]["run_finished_at"] >= store.get(identity)["metadata"]["run_started_at"]
     monkeypatch.setattr(ExperimentStore, "save_run", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
     execution.export_run(result, config, tmp_path / "source.yaml", "other", tmp_path / "run")
     assert result.experiment_export["status"] == "failed" and "disk full" in result.experiment_export["error"]

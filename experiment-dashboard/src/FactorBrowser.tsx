@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, ChevronRight, Columns3, Search } from 'lucide-react';
+import { ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronRight, Columns3, Filter, X } from 'lucide-react';
 import { BacktestResultView, ResultNavigation } from '../../dashboard/frontend/src/App';
 import type { ResultTab } from '../../dashboard/frontend/src/App';
 import type { BacktestResultClient } from '../../dashboard/frontend/src/result-client';
@@ -8,87 +8,85 @@ import { resourceJson, resourceUrl } from '../../dashboard/frontend/src/resource
 import type { ChartResource } from '../../dashboard/frontend/src/chart-model';
 import type { ResultSummary } from '../../dashboard/frontend/src/types';
 import dashboardStyles from '../../dashboard/frontend/src/styles.css?inline';
-import { getJson, url, useApi } from './http';
+import { url, useApi } from './http';
+import { ColumnFilter } from './ColumnFilter';
+import type { ColumnRule, ColumnSpec, FilterValue } from './ColumnFilter';
+import { ParameterConfig, ExperimentSource, ConfigFields } from './Parameters';
 
 type Dict = Record<string, any>;
 type Metric = { key: string; label: string; format: string };
 type Catalog = { items: Dict[]; total: number; page: number; page_size: number;
-  metrics: Metric[]; frequencies: string[]; universes: string[] };
-const initialColumns = ['ic', 'rank_ic', 'ic_ir', 'annual_return', 'sharpe', 'max_drawdown', 'turnover'];
+  metrics: Metric[]; frequencies: string[]; universes: string[]; facets: Record<string, FilterValue[]> };
+const initialColumns = ['ic', 'ic_ir', 'annual_return', 'sharpe', 'max_drawdown'];
 const timestamp = (value: string) => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' }).format(new Date(value));
 const valueText = (value: unknown, format = 'number') => typeof value === 'number'
   ? format === 'percent' ? `${(value * 100).toFixed(2)}%` : value.toFixed(4) : '—';
 const range = (period?: Dict) => period?.start || period?.end ? `${period.start || '—'} ~ ${period.end || '—'}` : '—';
 const paramsText = (params: Dict) => Object.entries(params).filter(([key]) => key !== 'factor_id')
-  .map(([key, value]) => `${key}=${typeof value === 'object' ? JSON.stringify(value) : String(value)}`).join(' · ');
+  .map(([key, value]) => `${key}=${typeof value === 'object' && value !== null ? Array.isArray(value) ? value.join('、') : '已配置' : String(value)}`).join(' · ');
 
 export function FactorCatalog({ factors, revision, onChoose }: {
   factors: Dict[]; revision: number; onChoose: (factor: any, experimentId?: string) => void;
 }) {
-  const [search, setSearch] = useState('');
   const [query, setQuery] = useState<Dict>({ basis: 'latest_full' });
-  const [draft, setDraft] = useState<Dict>({ basis: 'latest_full' });
-  const [sort, setSort] = useState({ key: 'name', descending: false });
+  const [filters, setFilters] = useState<Record<string, ColumnRule>>({});
+  const [sort, setSort] = useState({ key: 'latest_run_at', descending: true });
   const [page, setPage] = useState(1);
+  const [size, setSize] = useState(30);
   const [columns, setColumns] = useState(initialColumns);
   const [showColumns, setShowColumns] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => { setQuery(prev => ({ ...prev, search })); setPage(1); }, 250);
-    return () => clearTimeout(timer);
-  }, [search]);
-  const response = useApi<Catalog>(url('/api/catalog', { ...query, sort_by: sort.key, descending: sort.descending,
-    page, page_size: 50, revision }));
+  const [activeColumn, setActiveColumn] = useState<{ spec: ColumnSpec; anchor: DOMRect }>();
+  const response = useApi<Catalog>(url('/api/catalog', { ...query, filters: JSON.stringify(filters), sort_by: sort.key,
+    descending: sort.descending, page, page_size: size, revision }));
   const metrics = response.data?.metrics || [];
   const visible = metrics.filter(metric => columns.includes(metric.key));
-  const categories = [...new Set(factors.map(f => f.category).filter(Boolean))];
-  function apply() {
-    const conditions: Dict = {};
-    for (const [key, metric, op, divisor] of [['min_ic_ir', 'ic_ir', 'gte', 1], ['min_sharpe', 'sharpe', 'gte', 1],
-      ['min_annual', 'annual_return', 'gte', 100], ['max_drawdown', 'max_drawdown', 'lte', 100]] as const) {
-      if (draft[key] !== '' && draft[key] !== undefined) conditions[metric] = { [op]: Number(draft[key]) / divisor };
-    }
-    const { min_ic_ir, min_sharpe, min_annual, max_drawdown, ...filters } = draft;
-    setQuery({ ...filters, search, metrics: Object.keys(conditions).length ? JSON.stringify(conditions) : '' });
-    setPage(1);
-  }
-  function sortColumn(key: string) { setSort(prev => ({ key, descending: prev.key === key ? !prev.descending : key !== 'name' && key !== 'category' })); setPage(1); }
-  function sortable(key: string, label: string) {
-    return <button className="column-sort" onClick={() => sortColumn(key)}>{label}{sort.key === key ? sort.descending ? <ArrowDown size={13}/> : <ArrowUp size={13}/> : <ArrowUpDown size={12}/>}</button>;
+  const optional: ColumnSpec[] = [{ key: 'strategy_type', label: '策略' }, { key: 'entry_type', label: '条目' }];
+  const specs: ColumnSpec[] = [{ key: 'name', label: '因子名称' }, { key: 'description', label: '因子说明' }, { key: 'category', label: '分类' },
+    { key: 'experiment_count', label: '实验数', format: 'number' }, { key: 'latest_run_at', label: '最新实验时间' }, ...metrics, ...optional];
+  const setFilter = (key: string, value?: ColumnRule) => { setFilters(prev => { const next = { ...prev }; if (value === undefined) delete next[key]; else next[key] = value; return next; }); setPage(1); setActiveColumn(undefined); };
+  function header(spec: ColumnSpec) {
+    return <th key={spec.key} className={spec.format ? 'catalog-number' : ''} aria-sort={sort.key === spec.key ? sort.descending ? 'descending' : 'ascending' : 'none'}><button className={'column-sort ' + (filters[spec.key] ? 'filtered' : '')} aria-label={spec.label} aria-haspopup="dialog" aria-expanded={activeColumn?.spec.key === spec.key}
+      onClick={e => setActiveColumn({ spec, anchor: e.currentTarget.getBoundingClientRect() })}>{spec.label}{filters[spec.key] ? <Filter size={12}/> : sort.key === spec.key ? sort.descending ? <ArrowDown size={13}/> : <ArrowUp size={13}/> : <ChevronDown size={12}/>}</button></th>;
   }
   function exportCsv() {
     if (!response.data) return;
-    const head = ['因子', '标识', '分类', '实验数', ...visible.map(m => m.label), '区间', '指标来源', '来源实验'];
-    const rows = response.data.items.map(r => [r.name, r.key, r.category, r.experiment_count,
+    const head = ['因子名称', '标识', '说明', '分类', '实验数', '最新实验时间', '时间口径', ...visible.map(m => m.label), '回测区间', '指标口径', '来源实验'];
+    const rows = response.data.items.map(r => [r.name, r.key, r.description, r.category, r.experiment_count,
+      r.latest_run_at ? timestamp(r.latest_run_at) : '', r.latest_run_basis === 'archived_at' ? '归档时间（缺少运行时间）' : '脚本开始运行时间',
       ...visible.map(m => r.metrics[m.key]), range(r.source?.period), r.metric_basis, r.source?.experiment_id || '']);
     const quote = (value: unknown) => '"' + String(value ?? '').replaceAll('"', '""') + '"';
     const blob = new Blob(['\ufeff' + [head, ...rows].map(row => row.map(quote).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const href = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = href; link.download = '因子指标.csv'; link.click(); URL.revokeObjectURL(href);
   }
   return <>
-    <form className="panel catalog-filters" onSubmit={e => { e.preventDefault(); apply(); }}>
-      <div className="catalog-search"><Search size={16}/><input aria-label="搜索因子" placeholder="搜索因子代码 / 中文名" value={search} onChange={e => setSearch(e.target.value)}/></div>
-      <label>分类<select value={draft.category || ''} onChange={e => setDraft({ ...draft, category: e.target.value })}><option value="">全部</option>{categories.map(c => <option key={c}>{c}</option>)}</select></label>
-      <label>条目<select value={draft.entry_type || ''} onChange={e => setDraft({ ...draft, entry_type: e.target.value })}><option value="">全部条目</option><option value="root">研究母因子</option><option value="derived">派生条目</option></select></label>
-      <label>策略<select value={draft.strategy_type || ''} onChange={e => setDraft({ ...draft, strategy_type: e.target.value })}><option value="">全部</option><option value="cross_sectional">截面</option><option value="timing">择时</option></select></label>
-      <label>指标来源<select aria-label="指标来源" value={draft.basis} onChange={e => setDraft({ ...draft, basis: e.target.value })}><option value="latest_full">最新完整实验</option><option value="latest">最新入库记录</option></select></label>
-      <label>调仓频率<select value={draft.frequency || ''} onChange={e => setDraft({ ...draft, frequency: e.target.value })}><option value="">全部</option>{(response.data?.frequencies || []).map(f => <option key={f}>{f}</option>)}</select></label>
-      <label>股票池<select value={draft.universe || ''} onChange={e => setDraft({ ...draft, universe: e.target.value })}><option value="">全部</option>{(response.data?.universes || []).map(f => <option key={f}>{f}</option>)}</select></label>
-      <label>ICIR ≥<input aria-label="最小ICIR" type="number" step="any" value={draft.min_ic_ir ?? ''} onChange={e => setDraft({ ...draft, min_ic_ir: e.target.value })} placeholder="不限"/></label>
-      <label>夏普 ≥<input aria-label="最小夏普" type="number" step="any" value={draft.min_sharpe ?? ''} onChange={e => setDraft({ ...draft, min_sharpe: e.target.value })} placeholder="不限"/></label>
-      <label>年化收益 ≥ %<input type="number" step="any" value={draft.min_annual ?? ''} onChange={e => setDraft({ ...draft, min_annual: e.target.value })} placeholder="不限"/></label>
-      <label>最大回撤 ≤ %<input type="number" min="0" step="any" value={draft.max_drawdown ?? ''} onChange={e => setDraft({ ...draft, max_drawdown: e.target.value })} placeholder="不限"/></label>
-      <div className="catalog-actions"><button type="button" onClick={() => { setDraft({ basis: 'latest_full' }); setQuery({ basis: 'latest_full' }); setSearch(''); setPage(1); }}>重置</button><button className="primary" type="submit">应用筛选</button></div>
-    </form>
-    <section className="panel catalog-panel"><div className="row spread section-heading"><div><h3>因子评价指标 <small>{response.data?.total || 0} 个因子条目</small></h3><p className="muted">每行明确对应一条已归档实验；无完整快照时使用最新指标记录，缺失值显示为 —。</p></div><div className="row"><button onClick={() => setShowColumns(v => !v)}><Columns3 size={14}/>显示列</button><button onClick={exportCsv} disabled={!response.data?.items.length}><ArrowDownToLine size={14}/>导出本页 CSV</button></div></div>
-      {showColumns && <div className="catalog-columns">{metrics.map(m => <label key={m.key}><input type="checkbox" checked={columns.includes(m.key)} onChange={() => setColumns(prev => prev.includes(m.key) ? prev.filter(k => k !== m.key) : [...prev, m.key])}/>{m.label}</label>)}</div>}
-      {response.error && <div role="alert" className="error">{response.error}</div>}
-      <div className="table-wrap"><table className="factor-metrics-table"><thead><tr><th aria-sort={sort.key === 'name' ? sort.descending ? 'descending' : 'ascending' : 'none'}>{sortable('name', '因子')}</th><th>{sortable('category', '类别')}</th><th>{sortable('experiment_count', '实验数')}</th>{visible.map(m => <th key={m.key} aria-sort={sort.key === m.key ? sort.descending ? 'descending' : 'ascending' : 'none'}>{sortable(m.key, m.label)}</th>)}<th>回测区间</th><th>指标口径 / 来源</th><th/></tr></thead>
-        <tbody>{(response.data?.items || []).map(row => <tr key={row.id}><td><button className="factor-name-link" onClick={() => onChoose(row, row.source?.experiment_id)}>{row.name}</button><small className="block mono">{row.key} {row.parent_id && <span className="badge green">派生</span>}</small></td><td>{row.category || '—'}</td><td>{row.experiment_count}</td>{visible.map(m => <td className="catalog-number" key={m.key} title={row.metric_keys[m.key] || '未归档此项指标'}>{valueText(row.metrics[m.key], m.format)}</td>)}<td className="nowrap">{range(row.source?.period)}</td><td><span className="badge">{row.metric_basis}</span><small className="block mono" title={row.source?.experiment_id}>{row.source ? `${row.source.experiment_id.slice(0, 8)} · ${timestamp(row.source.created_at)}` : '无实验'}</small></td><td><button aria-label={`查看因子 ${row.name}`} className="icon-button" onClick={() => onChoose(row, row.source?.experiment_id)}><ChevronRight size={16}/></button></td></tr>)}</tbody>
-      </table></div>
-      {!response.loading && !response.data?.items.length && <div className="empty"><h3>暂无匹配的因子条目</h3><p>可调整筛选条件，或归档新的实验结果。</p></div>}
-      {response.loading && <p className="loading">读取因子指标…</p>}
-      <div className="pager"><span>共 {response.data?.total || 0} 个条目</span><div><button aria-label="因子上一页" disabled={page <= 1} onClick={() => setPage(p => p - 1)}><ArrowLeft size={14}/></button><span>{page} / {Math.max(1, Math.ceil((response.data?.total || 0) / 50))}</span><button aria-label="因子下一页" disabled={page * 50 >= (response.data?.total || 0)} onClick={() => setPage(p => p + 1)}><ArrowRight size={14}/></button></div></div>
-    </section>
+    <section className="panel catalog-panel"><div className="row spread section-heading"><h3>因子评价 <small>{response.data?.total ?? factors.length} 个条目</small></h3><div className="row catalog-tools">
+      <label className="inline-select">指标<select aria-label="指标来源" value={query.basis} onChange={e => { setQuery({ ...query, basis: e.target.value }); setPage(1); }}><option value="latest_full">最新完整实验</option><option value="latest">最新归档实验</option></select></label>
+      <button onClick={() => setShowColumns(v => !v)} aria-expanded={showColumns}><Columns3 size={14}/>显示列</button><button onClick={exportCsv} disabled={!response.data?.items.length}><ArrowDownToLine size={14}/>导出本页 CSV</button>
+    </div></div>
+    <div className="catalog-filter-strip"><span className="filter-chip">{sort.descending ? <ArrowDown size={12}/> : <ArrowUp size={12}/>} {specs.find(s => s.key === sort.key)?.label} · {sort.key === 'latest_run_at' ? sort.descending ? '从新到旧' : '从旧到新' : sort.descending ? '降序' : '升序'}</span>
+      {Object.entries(filters).map(([key]) => <button className="filter-chip" key={key} onClick={() => setFilter(key)}>{specs.find(s => s.key === key)?.label}<X size={11}/></button>)}
+      <button className="text-link" onClick={() => { setFilters({}); setQuery({ basis: 'latest_full' }); setSort({ key: 'latest_run_at', descending: true }); setPage(1); }}>重置筛选</button>
+      <span className="column-filter-tip"><Filter size={12}/>点击列头排序、勾选筛选</span>
+    </div>
+    {showColumns && <div className="catalog-columns">{[...metrics, ...optional].map(m => <label key={m.key}><input type="checkbox" checked={columns.includes(m.key)} onChange={() => setColumns(prev => prev.includes(m.key) ? prev.filter(k => k !== m.key) : [...prev, m.key])}/>{m.label}</label>)}
+      <label>调仓频率<select aria-label="调仓频率" value={query.frequency || ''} onChange={e => { setQuery({ ...query, frequency: e.target.value }); setPage(1); }}><option value="">全部</option>{response.data?.frequencies.map(f => <option key={f}>{f}</option>)}</select></label>
+      <label>股票池<select aria-label="股票池" value={query.universe || ''} onChange={e => { setQuery({ ...query, universe: e.target.value }); setPage(1); }}><option value="">全部</option>{response.data?.universes.map(f => <option key={f}>{f}</option>)}</select></label>
+    </div>}
+    {response.error && <div role="alert" className="error">{response.error}</div>}
+    <div className="table-wrap"><table className="factor-metrics-table"><thead><tr>{specs.slice(0, 5).map(header)}{optional.filter(s => columns.includes(s.key)).map(header)}{visible.map(header)}<th>指标口径 / 来源</th><th/></tr></thead>
+      <tbody>{response.data?.items.map(row => <tr key={row.id}><td><button className="factor-name-link" onClick={() => onChoose(row, row.source?.experiment_id)}>{row.name}</button><small className="block mono">{row.key} {row.parent_id && <span className="badge green">派生</span>}</small>{row.metadata.display_name_missing && <span className="missing-name">未配置中文名</span>}</td>
+        <td className="factor-description" title={row.description}>{row.description || <span className="muted">未配置说明</span>}</td><td>{row.category || '—'}</td><td className="catalog-number">{row.experiment_count}</td>
+        <td className="latest-experiment-time">{row.latest_run_at ? <>{timestamp(row.latest_run_at)}<small className="block">{row.latest_run_basis === 'archived_at' ? '归档时间 · 缺少运行时间' : '脚本开始运行'}</small></> : '—'}</td>
+        {optional.filter(s => columns.includes(s.key)).map(s => <td key={s.key}>{s.key === 'entry_type' ? row.parent_id ? '派生条目' : '研究母因子' : row.strategy_type === 'timing' ? '择时策略' : '截面因子'}</td>)}
+        {visible.map(m => <td className="catalog-number" key={m.key} title={row.metric_keys[m.key] || '未归档此项指标'}>{valueText(row.metrics[m.key], m.format)}</td>)}
+        <td className="metric-source"><span className="badge">{row.metric_basis}</span><small className="block mono" title={row.source?.experiment_id}>{row.source ? `${row.source.experiment_id.slice(0, 8)} · ${timestamp(row.source.created_at)}` : '无实验'}</small><small className="block">{range(row.source?.period)}</small></td><td><button aria-label={`查看因子 ${row.name}`} className="icon-button" onClick={() => onChoose(row, row.source?.experiment_id)}><ChevronRight size={16}/></button></td></tr>)}</tbody>
+    </table></div>
+    {!response.loading && !response.data?.items.length && <div className="empty"><h3>暂无匹配的因子条目</h3><p>可在列头调整筛选条件。</p></div>}
+    {response.loading && <p className="loading">读取因子指标…</p>}
+    <div className="pager"><span>共 {response.data?.total || 0} 个条目</span><div><select aria-label="每页显示条数" value={size} onChange={e => { setSize(Number(e.target.value)); setPage(1); }}>{[30, 50, 100].map(n => <option key={n} value={n}>{n} 条 / 页</option>)}</select><button aria-label="因子上一页" disabled={page <= 1} onClick={() => setPage(p => p - 1)}><ArrowLeft size={14}/></button><span>{page} / {Math.max(1, Math.ceil((response.data?.total || 0) / size))}</span><button aria-label="因子下一页" disabled={page * size >= (response.data?.total || 0)} onClick={() => setPage(p => p + 1)}><ArrowRight size={14}/></button></div></div>
+    </section><p className="catalog-time-note">最新实验时间优先使用脚本开始时间；旧记录缺失时显示归档时间。评价指标独立取自所选来源实验。</p>
+    {activeColumn && <ColumnFilter key={activeColumn.spec.key} column={activeColumn.spec} anchor={activeColumn.anchor} values={response.data?.facets[activeColumn.spec.key] || []} rule={filters[activeColumn.spec.key]} sort={sort}
+      onSort={descending => { setSort({ key: activeColumn.spec.key, descending }); setPage(1); setActiveColumn(undefined); }} onApply={rule => setFilter(activeColumn.spec.key, rule)} onClose={() => setActiveColumn(undefined)}/>}
   </>;
 }
 
@@ -105,7 +103,7 @@ function ResultSurface({ identity, scope, isTiming }: { identity: string; scope:
   }), [scope]);
   // Import the actual Dashboard stylesheet. Shadow DOM confines its global
   // rules to this result surface while preserving future style updates.
-  const styles = dashboardStyles.replaceAll(':root', ':host') + '\n:host{display:block;min-width:0;width:100%} .detail-layout{min-height:600px}.side-nav{padding-top:20px}.content-panel{min-width:0}';
+  const styles = dashboardStyles.replaceAll(':root', ':host') + '\n:host{display:block;min-width:0;width:100%}.detail-layout{display:flex;flex-direction:column;min-height:600px}.side-nav{display:flex;position:static;width:100%;height:auto;padding:0 0 12px;gap:8px;flex-direction:row;overflow-x:auto;border:0}.side-nav .nav-button{min-width:max-content;margin:0;padding:10px 14px}.side-nav .nav-button span{display:inline}.content-panel{min-width:0;width:100%;padding:0}';
   return <>
     {response.error && <div role="alert" className="error">{response.error}</div>}
     {response.loading && <p className="loading">加载归档回测结果…</p>}
@@ -116,13 +114,14 @@ function ResultSurface({ identity, scope, isTiming }: { identity: string; scope:
   </>;
 }
 
-export function FactorHistory({ factor, initialId, onBack, onInspect }: {
-  factor: Dict; initialId?: string; onBack: () => void; onInspect: (record: any) => void;
+export function FactorHistory({ factor, initialId, onBack, renderData }: {
+  factor: Dict; initialId?: string; onBack: () => void; renderData: (record: Dict, tab: 'raw' | 'research') => import('react').ReactNode;
 }) {
   const [page, setPage] = useState(1);
   const [records, setRecords] = useState<Dict[]>([]);
   const [selected, setSelected] = useState(initialId || '');
   const [scope, setScope] = useState('total');
+  const [detailTab, setDetailTab] = useState('config');
   const history = useApi<{ items: Dict[]; total: number }>(url(`/api/factors/${factor.id}/history`, { page, page_size: 200 }));
   useEffect(() => { if (history.data) { setRecords(prev => [...prev, ...history.data!.items.filter(r => !prev.some(p => p.id === r.id))]); if (!selected && history.data.items.length) setSelected(history.data.items[0].id); } }, [history.data]);
   const experiment = useApi<Dict>(selected ? `/api/experiments/${selected}` : null);
@@ -132,13 +131,18 @@ export function FactorHistory({ factor, initialId, onBack, onInspect }: {
   if (experiment.data && !choices.some(r => r.id === selected)) choices.unshift({ ...experiment.data, period: {} });
   return <>
     <div className="factor-detail-heading"><button onClick={onBack}><ArrowLeft size={14}/>返回因子列表</button><div><span className="badge green">{factor.parent_id ? '派生条目' : '研究母因子'}</span><code>{factor.key}</code></div></div>
-    <div className="panel history-selector"><label>历次实验<select aria-label="历次实验" value={selected} onChange={e => { setSelected(e.target.value); setScope('total'); }}>{choices.map(record => <option key={record.id} value={record.id}>{timestamp(record.created_at)} · {record.kind} · {record.has_raw ? '含原始结果' : '仅指标'} · {record.id.slice(0, 8)} · {paramsText(record.parameters).slice(0, 100)}</option>)}</select></label><span className="muted">共 {history.data?.total || 0} 次实验</span>{records.length < (history.data?.total || 0) && <button disabled={history.loading} onClick={() => setPage(p => p + 1)}>加载更早记录</button>}{scopes.length > 1 && <label>结果范围<select aria-label="结果范围" value={activeScope} onChange={e => setScope(e.target.value)}>{scopes.map(s => <option key={s}>{s}</option>)}</select></label>}{experiment.data && <button onClick={() => onInspect(experiment.data)}>原始数据与配置</button>}</div>
+    <div className="panel history-selector"><label>历次实验<select aria-label="历次实验" value={selected} onChange={e => { setSelected(e.target.value); setScope('total'); }}>{choices.map(record => <option key={record.id} value={record.id}>{timestamp(record.run_at || record.created_at)} · {record.run_time_basis === 'archived_at' ? '归档时间 · ' : ''}{record.kind} · {record.has_raw ? '含原始结果' : '仅指标'} · {record.id.slice(0, 8)} · {paramsText(record.parameters).slice(0, 100)}</option>)}</select></label><span className="muted">共 {history.data?.total || 0} 次实验</span>{records.length < (history.data?.total || 0) && <button disabled={history.loading} onClick={() => setPage(p => p + 1)}>加载更早记录</button>}{scopes.length > 1 && <label>结果范围<select aria-label="结果范围" value={activeScope} onChange={e => setScope(e.target.value)}>{scopes.map(s => <option key={s}>{s}</option>)}</select></label>}</div>
     {factor.description && <p className="muted">{factor.description}</p>}
-    {Object.keys(factor.locks || {}).length > 0 && <div className="factor-locks">{Object.entries(factor.locks).map(([key, value]) => <span className="param" key={key}>{key} = {JSON.stringify(value)}</span>)}</div>}
+    {Object.keys(factor.locks || {}).length > 0 && <div className="factor-locks"><ConfigFields value={factor.locks}/></div>}
     {(history.error || experiment.error) && <div className="error" role="alert">{history.error || experiment.error}</div>}
     {!selected && !history.loading && <div className="empty"><h3>该因子暂无已归档实验</h3></div>}
     {experiment.data?.capture_error && <div className="error">原始结果捕获异常：{experiment.data.capture_error}</div>}
     {experiment.data && <div className="history-source-note"><span>实验 {selected.slice(0, 8)}</span><span>{paramsText(experiment.data.parameters)}</span><span>{experiment.data.metadata.metric_basis || '归档回测指标'}</span></div>}
-    {experiment.data && <ResultSurface key={selected + ':' + activeScope} identity={selected} scope={activeScope} isTiming={factor.strategy_type === 'timing'}/>}
+    {experiment.data && <><nav className="tabs experiment-tabs">{[['config', '参数配置'], ['result', '回测结果'], ['raw', '原始数据'], ['research', '研究产物'], ['source', '来源与版本']].map(([key, title]) => <button key={key} className={detailTab === key ? 'active' : ''} onClick={() => setDetailTab(key)}>{title}</button>)}</nav>
+      {detailTab === 'config' && <ParameterConfig experiment={experiment.data}/>}
+      {(detailTab === 'raw' || detailTab === 'research') && renderData(experiment.data, detailTab)}
+      {detailTab === 'source' && <ExperimentSource experiment={experiment.data}/>}
+      {detailTab === 'result' && <ResultSurface key={selected + ':' + activeScope} identity={selected} scope={activeScope} isTiming={factor.strategy_type === 'timing'}/>}
+    </>}
   </>;
 }
