@@ -3,6 +3,8 @@ import type { ReactNode } from 'react';
 import { Pencil, Star, Trash2, X } from 'lucide-react';
 import { useApi } from './http';
 import { ConfigFields } from './Parameters';
+import { AppLink, factorPath } from './routes';
+import { url } from './http';
 
 export type FavoriteKind = 'category' | 'factor' | 'parameter_group' | 'experiment';
 export type FavoriteTarget = { kind: FavoriteKind; category?: string; factor_id?: string; experiment_id?: string; group_id?: string };
@@ -89,7 +91,13 @@ export function FavoriteButton({ target, label, title, compact = false }: { targ
   </button>;
 }
 
-export function FavoritesPage({ onOpen }: { onOpen: (favorite: Favorite) => void }) {
+function favoriteHref(item: Favorite) {
+  return item.kind === 'category' ? url('/factors', { category: item.category })
+    : factorPath(item.factor_id!, item.kind === 'experiment' ? item.experiment_id : item.latest_experiment_id,
+      { group: item.kind === 'parameter_group' ? item.id : undefined });
+}
+
+export function FavoritesPage() {
   const favorites = useFavorites();
   const [kind, setKind] = useState('');
   const [tag, setTag] = useState('');
@@ -101,12 +109,12 @@ export function FavoritesPage({ onOpen }: { onOpen: (favorite: Favorite) => void
     {favorites.loading && <p className="loading">读取收藏…</p>}
     <div className="favorites-grid">{items.map(item => <article className="panel favorite-card" key={item.id}>
       <div className="row spread"><span className="badge green">{kinds[item.kind]}</span><button className="icon-button" aria-label={`编辑收藏 ${item.title}`} onClick={() => favorites.open(item, item.title, item)}><Pencil size={14}/></button></div>
-      <h3><button className="factor-name-link" disabled={!item.available} onClick={() => onOpen(item)}>{item.title}</button></h3>
+      <h3>{item.available ? <AppLink className="factor-name-link" href={favoriteHref(item)}>{item.title}</AppLink> : <span className="muted">{item.title}</span>}</h3>
       <div className="favorite-tags">{item.tags.map(label => <button key={label} className={'filter-chip ' + (tag === label ? 'active' : '')} onClick={() => setTag(label)}>{label}</button>)}</div>
       {item.notes ? <p className="favorite-notes">{item.notes}</p> : <p className="muted">尚未添加备注</p>}
       {item.selector && <details className="favorite-selector"><summary>查看收藏的参数配置</summary><ConfigFields value={item.selector}/></details>}
       {!item.available && <p className="missing-name">当前归档中未找到对应内容，标签和备注仍保留。</p>}
-      <div className="favorite-card-footer"><span>{item.category} · {item.record_count || 0} 条实验</span><button disabled={!item.available} onClick={() => onOpen(item)}>{item.kind === 'category' ? '浏览分类' : item.kind === 'parameter_group' ? '查看参数组实验' : item.kind === 'factor' ? '查看因子' : '查看实验'}</button></div>
+      <div className="favorite-card-footer"><span>{item.category} · {item.record_count || 0} 条实验</span>{item.available && <AppLink className="button" href={favoriteHref(item)}>{item.kind === 'category' ? '浏览分类' : item.kind === 'parameter_group' ? '查看参数组实验' : item.kind === 'factor' ? '查看因子' : '查看实验'}</AppLink>}</div>
     </article>)}</div>
     {!favorites.loading && !favorites.error && !items.length && <div className="empty"><Star size={32}/><h3>{favorites.items.length ? '没有符合筛选条件的收藏' : '还没有收藏'}</h3><p>在因子列表或实验详情点击星标，收藏分类、因子、参数组或单次实验。</p></div>}
   </>;

@@ -755,14 +755,18 @@ function NavButton({ icon, active, onClick, children }: { icon: React.ReactNode;
   return <button className={`nav-button ${active ? 'active' : ''}`} onClick={onClick}>{icon}<span>{children}</span></button>;
 }
 
-export function ResultNavigation({ activeTab, onTab, isTiming, children }: {
+export function ResultNavigation({ activeTab, onTab, isTiming, children, renderLink }: {
   activeTab: ResultTab; onTab: (tab: ResultTab) => void; isTiming: boolean; children?: React.ReactNode;
+  renderLink?: (tab: ResultTab, className: string, children: React.ReactNode) => React.ReactNode;
 }) {
+  const item = (tab: ResultTab, icon: React.ReactNode, label: string) => renderLink
+    ? renderLink(tab, `nav-button ${activeTab === tab ? 'active' : ''}`, <>{icon}<span>{label}</span></>)
+    : <NavButton icon={icon} active={activeTab === tab} onClick={() => onTab(tab)}>{label}</NavButton>;
   return <aside className="side-nav">
-    <NavButton icon={<CircleDollarSign size={18} />} active={activeTab === 'overview'} onClick={() => onTab('overview')}>{isTiming ? '择时概览' : '收益概述'}</NavButton>
-    <NavButton icon={<ClipboardList size={18} />} active={activeTab === 'trades'} onClick={() => onTab('trades')}>交易详情</NavButton>
-    <NavButton icon={<BarChart3 size={18} />} active={activeTab === 'positions'} onClick={() => onTab('positions')}>每日持仓&收益</NavButton>
-    <NavButton icon={<TerminalSquare size={18} />} active={activeTab === 'logs'} onClick={() => onTab('logs')}>日志输出</NavButton>
+    {item('overview', <CircleDollarSign size={18}/>, isTiming ? '择时概览' : '收益概述')}
+    {item('trades', <ClipboardList size={18}/>, '交易详情')}
+    {item('positions', <BarChart3 size={18}/>, '每日持仓&收益')}
+    {item('logs', <TerminalSquare size={18}/>, '日志输出')}
     {children}
   </aside>;
 }

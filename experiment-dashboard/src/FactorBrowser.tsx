@@ -13,6 +13,7 @@ import { ColumnFilter } from './ColumnFilter';
 import type { ColumnRule, ColumnSpec, FilterValue } from './ColumnFilter';
 import { ParameterConfig, ExperimentSource, ConfigFields } from './Parameters';
 import { FavoriteButton } from './Favorites';
+import { AppLink, factorPath, factorExperimentsPath, navigate, useLocation, withQuery } from './routes';
 
 type Dict = Record<string, any>;
 type Metric = { key: string; label: string; format: string };
@@ -26,8 +27,8 @@ const range = (period?: Dict) => period?.start || period?.end ? `${period.start 
 const paramsText = (params: Dict) => Object.entries(params).filter(([key]) => key !== 'factor_id')
   .map(([key, value]) => `${key}=${typeof value === 'object' && value !== null ? Array.isArray(value) ? value.join('、') : '已配置' : String(value)}`).join(' · ');
 
-export function FactorCatalog({ factors, revision, category, onChoose }: {
-  factors: Dict[]; revision: number; category?: string; onChoose: (factor: any, experimentId?: string) => void;
+export function FactorCatalog({ factors, revision, category }: {
+  factors: Dict[]; revision: number; category?: string;
 }) {
   const [query, setQuery] = useState<Dict>({ basis: 'latest_full' });
   const [filters, setFilters] = useState<Record<string, ColumnRule>>(category ? { category: [category] } : {});
@@ -75,12 +76,12 @@ export function FactorCatalog({ factors, revision, category, onChoose }: {
     </div>}
     {response.error && <div role="alert" className="error">{response.error}</div>}
     <div className="table-wrap"><table className="factor-metrics-table"><thead><tr>{specs.slice(0, 4).map(header)}{optional.filter(s => columns.includes(s.key)).map(header)}{visible.map(header)}<th>指标口径 / 来源</th><th/></tr></thead>
-      <tbody>{response.data?.items.map(row => <tr key={row.id}><td><div className="catalog-name-row"><button className="factor-name-link" title={row.description || '未配置说明'} onClick={() => onChoose(row, row.source?.experiment_id)}>{row.name}</button><FavoriteButton compact label={`收藏因子 ${row.name}`} title={row.name} target={{ kind: 'factor', factor_id: row.id }}/></div><small className="block mono">{row.key} {row.parent_id && <span className="badge green">派生</span>}</small>{row.metadata.display_name_missing && <span className="missing-name">未配置中文名</span>}</td>
-        <td><div className="category-favorite"><span>{row.category || '—'}</span>{row.category && <FavoriteButton compact label={`收藏分类 ${row.category}`} title={`${row.category} · 因子分类`} target={{ kind: 'category', category: row.category }}/>}</div></td><td className="catalog-number">{row.experiment_count}</td>
+      <tbody>{response.data?.items.map(row => <tr key={row.id}><td><div className="catalog-name-row"><AppLink className="factor-name-link" title={row.description || '未配置说明'} href={factorPath(row.id, row.source?.experiment_id)}>{row.name}</AppLink><FavoriteButton compact label={`收藏因子 ${row.name}`} title={row.name} target={{ kind: 'factor', factor_id: row.id }}/></div><small className="block mono">{row.key} {row.parent_id && <span className="badge green">派生</span>}</small>{row.metadata.display_name_missing && <span className="missing-name">未配置中文名</span>}</td>
+        <td><div className="category-favorite"><span>{row.category || '—'}</span>{row.category && <FavoriteButton compact label={`收藏分类 ${row.category}`} title={`${row.category} · 因子分类`} target={{ kind: 'category', category: row.category }}/>}</div></td><td className="catalog-number"><AppLink className="text-link" aria-label={`查看 ${row.name} 的实验记录`} href={factorExperimentsPath(row.id)}>{row.experiment_count}</AppLink></td>
         <td className="latest-experiment-time">{row.latest_run_at ? <>{timestamp(row.latest_run_at)}<small className="block">{row.latest_run_basis === 'archived_at' ? '归档时间 · 缺少运行时间' : '脚本开始运行'}</small></> : '—'}</td>
         {optional.filter(s => columns.includes(s.key)).map(s => <td key={s.key}>{s.key === 'entry_type' ? row.parent_id ? '派生条目' : '研究母因子' : row.strategy_type === 'timing' ? '择时策略' : '截面因子'}</td>)}
         {visible.map(m => <td className="catalog-number" key={m.key} title={row.metric_keys[m.key] || '未归档此项指标'}>{valueText(row.metrics[m.key], m.format)}</td>)}
-        <td className="metric-source"><span className="badge">{row.metric_basis}</span><small className="block mono" title={row.source?.experiment_id}>{row.source ? `${row.source.experiment_id.slice(0, 8)} · ${timestamp(row.source.created_at)}` : '无实验'}</small><small className="block">{range(row.source?.period)}</small></td><td><button aria-label={`查看因子 ${row.name}`} className="icon-button" onClick={() => onChoose(row, row.source?.experiment_id)}><ChevronRight size={16}/></button></td></tr>)}</tbody>
+        <td className="metric-source"><span className="badge">{row.metric_basis}</span><small className="block mono" title={row.source?.experiment_id}>{row.source ? `${row.source.experiment_id.slice(0, 8)} · ${timestamp(row.source.created_at)}` : '无实验'}</small><small className="block">{range(row.source?.period)}</small></td><td><AppLink aria-label={`查看因子 ${row.name}`} className="icon-button" href={factorPath(row.id, row.source?.experiment_id)}><ChevronRight size={16}/></AppLink></td></tr>)}</tbody>
     </table></div>
     {!response.loading && !response.data?.items.length && <div className="empty"><h3>暂无匹配的因子条目</h3><p>可在列头调整筛选条件。</p></div>}
     {response.loading && <p className="loading">读取因子指标…</p>}
@@ -93,7 +94,9 @@ export function FactorCatalog({ factors, revision, category, onChoose }: {
 
 function ResultSurface({ identity, scope, isTiming }: { identity: string; scope: string; isTiming: boolean }) {
   const [target, setTarget] = useState<ShadowRoot | null>(null);
-  const [tab, setTab] = useState<ResultTab>('overview');
+  const location = useLocation();
+  const requestedTab = location.searchParams.get('result_tab') as ResultTab;
+  const tab: ResultTab = ['overview', 'trades', 'positions', 'logs'].includes(requestedTab) ? requestedTab : 'overview';
   const response = useApi<ResultSummary & { availability: Dict }>(url(`/api/experiments/${identity}/summary`, { scope }));
   const client = useMemo<BacktestResultClient>(() => ({
     chart: (id, chartId, options = {}, signal, refresh = false) => resourceJson<ChartResource>(resourceUrl(`/api/experiments/${id}/charts/${chartId}`, { scope, width: 1200, page: 1, size: 50, ...options }), signal, refresh),
@@ -104,44 +107,49 @@ function ResultSurface({ identity, scope, isTiming }: { identity: string; scope:
   }), [scope]);
   // Import the actual Dashboard stylesheet. Shadow DOM confines its global
   // rules to this result surface while preserving future style updates.
-  const styles = dashboardStyles.replaceAll(':root', ':host') + '\n:host{display:block;min-width:0;width:100%}.detail-layout{display:flex;flex-direction:column;min-height:600px}.side-nav{display:flex;position:static;width:100%;height:auto;padding:0 0 12px;gap:8px;flex-direction:row;overflow-x:auto;border:0}.side-nav .nav-button{min-width:max-content;margin:0;padding:10px 14px}.side-nav .nav-button span{display:inline}.content-panel{min-width:0;width:100%;padding:0}';
+  const styles = dashboardStyles.replaceAll(':root', ':host') + '\n:host{display:block;min-width:0;width:100%}.detail-layout{display:flex;flex-direction:column;min-height:600px}.side-nav{display:flex;position:static;width:100%;height:auto;padding:0 0 12px;gap:8px;flex-direction:row;overflow-x:auto;border:0}.side-nav .nav-button{display:inline-flex;align-items:center;gap:8px;text-decoration:none;box-sizing:border-box;min-width:max-content;margin:0;padding:10px 14px}.side-nav .nav-button span{display:inline}.content-panel{min-width:0;width:100%;padding:0}';
   return <>
     {response.error && <div role="alert" className="error">{response.error}</div>}
     {response.loading && <p className="loading">加载归档回测结果…</p>}
     {response.data?.availability.raw === false && <div className="archive-notice">该实验仅保存评价指标，未归档净值及持仓；图表和原始明细按实际可用数据展示。</div>}
     <div className="dashboard-result-surface" ref={node => { if (node && !node.shadowRoot) setTarget(node.attachShadow({ mode: 'open' })); }}>
-      {target && response.data && createPortal(<><style>{styles}</style><div className="detail-layout"><ResultNavigation activeTab={tab} onTab={setTab} isTiming={isTiming}/><section className="content-panel"><BacktestResultView result={response.data} state={response.data.run} runId={identity} tab={tab} isTiming={isTiming} client={client}/></section></div></>, target)}
+      {target && response.data && createPortal(<><style>{styles}</style><div className="detail-layout"><ResultNavigation activeTab={tab} onTab={next => navigate(withQuery(location.href, { result_tab: next }))} isTiming={isTiming}
+        renderLink={(next, className, children) => <AppLink key={next} className={className} href={withQuery(location.href, { result_tab: next })} aria-current={tab === next ? 'page' : undefined}>{children}</AppLink>}/><section className="content-panel"><BacktestResultView result={response.data} state={response.data.run} runId={identity} tab={tab} isTiming={isTiming} client={client}/></section></div></>, target)}
     </div>
   </>;
 }
 
-export function FactorHistory({ factor, initialId, favoriteGroupId, onClearGroup, onBack, renderData }: {
-  factor: Dict; initialId?: string; favoriteGroupId?: string; onClearGroup: () => void; onBack: () => void; renderData: (record: Dict, tab: 'raw' | 'research') => import('react').ReactNode;
+export function FactorHistory({ factor, initialId, favoriteGroupId, renderData }: {
+  factor: Dict; initialId?: string; favoriteGroupId?: string; renderData: (record: Dict, tab: 'raw' | 'research') => import('react').ReactNode;
 }) {
   const [page, setPage] = useState(1);
   const [records, setRecords] = useState<Dict[]>([]);
-  const [selected, setSelected] = useState(initialId || '');
-  const [scope, setScope] = useState('total');
-  const [detailTab, setDetailTab] = useState('result');
+  const location = useLocation();
+  const selected = initialId || '';
+  const scope = location.searchParams.get('scope') || 'total';
+  const requestedTab = location.searchParams.get('tab') || 'result';
+  const detailTab = ['config', 'result', 'raw', 'research', 'source'].includes(requestedTab) ? requestedTab : 'result';
   const history = useApi<{ items: Dict[]; total: number }>(url(favoriteGroupId ? `/api/favorites/${favoriteGroupId}/records` : `/api/factors/${factor.id}/history`, { page, page_size: 200 }));
-  useEffect(() => { if (history.data) { setRecords(prev => [...prev, ...history.data!.items.filter(r => !prev.some(p => p.id === r.id))]); if (!selected && history.data.items.length) setSelected(history.data.items[0].id); } }, [history.data]);
+  useEffect(() => { if (history.data) { setRecords(prev => [...prev, ...history.data!.items.filter(r => !prev.some(p => p.id === r.id))]);
+    if (!selected && history.data.items.length) navigate(factorPath(factor.id, history.data.items[0].id, Object.fromEntries(location.searchParams)), true);
+  } }, [history.data, selected]);
   const experiment = useApi<Dict>(selected ? `/api/experiments/${selected}` : null);
   const scopes: string[] = experiment.data?.metadata.available_scopes?.length ? experiment.data.metadata.available_scopes : ['total'];
   const activeScope = scopes.includes(scope) ? scope : scopes[0];
   const choices = [...records];
   if (experiment.data && !choices.some(r => r.id === selected)) choices.unshift({ ...experiment.data, period: {} });
   return <>
-    <div className="factor-detail-heading"><button onClick={onBack}><ArrowLeft size={14}/>返回因子列表</button><div><span className="badge green">{factor.parent_id ? '派生条目' : '研究母因子'}</span><code>{factor.key}</code></div></div>
+    <div className="factor-detail-heading"><div className="row"><AppLink className="button" href="/factors"><ArrowLeft size={14}/>返回因子列表</AppLink><AppLink className="button" href={url(factorExperimentsPath(factor.id), { group: favoriteGroupId })}>该因子的实验记录</AppLink></div><div><span className="badge green">{factor.parent_id ? '派生条目' : '研究母因子'}</span><code>{factor.key}</code></div></div>
     <div className="favorite-actions"><FavoriteButton label="收藏因子" title={factor.name} target={{ kind: 'factor', factor_id: factor.id }}/>{factor.category && <FavoriteButton label="收藏分类" title={`${factor.category} · 因子分类`} target={{ kind: 'category', category: factor.category }}/>}</div>
-    {favoriteGroupId && <div className="context-bar"><span>正在浏览收藏参数组的历次实验</span><button className="text-link" onClick={onClearGroup}>查看该因子全部实验</button></div>}
-    <div className="panel history-selector"><label>历次实验<select aria-label="历次实验" value={selected} onChange={e => { setSelected(e.target.value); setScope('total'); }}>{choices.map(record => <option key={record.id} value={record.id}>{timestamp(record.run_at || record.created_at)} · {record.run_time_basis === 'archived_at' ? '归档时间 · ' : ''}{record.kind} · {record.has_raw ? '含原始结果' : '仅指标'} · {record.id.slice(0, 8)} · {paramsText(record.parameters).slice(0, 100)}</option>)}</select></label><span className="muted">共 {history.data?.total || 0} 次实验</span>{records.length < (history.data?.total || 0) && <button disabled={history.loading} onClick={() => setPage(p => p + 1)}>加载更早记录</button>}{scopes.length > 1 && <label>结果范围<select aria-label="结果范围" value={activeScope} onChange={e => setScope(e.target.value)}>{scopes.map(s => <option key={s}>{s}</option>)}</select></label>}</div>
+    {favoriteGroupId && <div className="context-bar"><span>正在浏览收藏参数组的历次实验</span><AppLink className="text-link" href={withQuery(location.href, { group: null })}>查看该因子全部实验</AppLink></div>}
+    <div className="panel history-selector"><label>历次实验<select aria-label="历次实验" value={selected} onChange={e => navigate(factorPath(factor.id, e.target.value, { ...Object.fromEntries(location.searchParams), scope: 'total', result_tab: null }))}>{choices.map(record => <option key={record.id} value={record.id}>{timestamp(record.run_at || record.created_at)} · {record.run_time_basis === 'archived_at' ? '归档时间 · ' : ''}{record.kind} · {record.has_raw ? '含原始结果' : '仅指标'} · {record.id.slice(0, 8)} · {paramsText(record.parameters).slice(0, 100)}</option>)}</select></label><span className="muted">共 {history.data?.total || 0} 次实验</span>{records.length < (history.data?.total || 0) && <button disabled={history.loading} onClick={() => setPage(p => p + 1)}>加载更早记录</button>}{scopes.length > 1 && <label>结果范围<select aria-label="结果范围" value={activeScope} onChange={e => navigate(withQuery(location.href, { scope: e.target.value }))}>{scopes.map(s => <option key={s}>{s}</option>)}</select></label>}</div>
     {factor.description && <p className="muted">{factor.description}</p>}
     {Object.keys(factor.locks || {}).length > 0 && <div className="factor-locks"><ConfigFields value={factor.locks}/></div>}
     {(history.error || experiment.error) && <div className="error" role="alert">{history.error || experiment.error}</div>}
     {!selected && !history.loading && <div className="empty"><h3>该因子暂无已归档实验</h3></div>}
     {experiment.data?.capture_error && <div className="error">原始结果捕获异常：{experiment.data.capture_error}</div>}
     {experiment.data && <div className="history-source-note"><span>实验 {selected.slice(0, 8)}</span><span>{paramsText(experiment.data.parameters)}</span><span>{experiment.data.metadata.metric_basis || '归档回测指标'}</span><div className="favorite-actions"><FavoriteButton label="收藏本次实验" title={`${factor.name} · ${selected.slice(0, 8)}`} target={{ kind: 'experiment', experiment_id: selected }}/><FavoriteButton label="收藏参数组" title={`${factor.name} · 参数组`} target={{ kind: 'parameter_group', experiment_id: selected, group_id: experiment.data.parameter_group_id }}/></div></div>}
-    {experiment.data && <><nav className="tabs experiment-tabs">{[['config', '参数配置'], ['result', '回测结果'], ['raw', '原始数据'], ['research', '研究产物'], ['source', '来源与版本']].map(([key, title]) => <button key={key} className={detailTab === key ? 'active' : ''} onClick={() => setDetailTab(key)}>{title}</button>)}</nav>
+    {experiment.data && <><nav className="tabs experiment-tabs">{[['config', '参数配置'], ['result', '回测结果'], ['raw', '原始数据'], ['research', '研究产物'], ['source', '来源与版本']].map(([key, title]) => <AppLink key={key} className={detailTab === key ? 'active' : ''} href={withQuery(location.href, { tab: key })} aria-current={detailTab === key ? 'page' : undefined}>{title}</AppLink>)}</nav>
       {detailTab === 'config' && <ParameterConfig experiment={experiment.data}/>}
       {(detailTab === 'raw' || detailTab === 'research') && renderData(experiment.data, detailTab)}
       {detailTab === 'source' && <ExperimentSource experiment={experiment.data}/>}
