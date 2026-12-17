@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import ChartView, { useNearViewport } from './ChartView';
-import type { ChartModel, ChartResource, ChartSeries, ChartOptions, Point } from './chart-model';
+import FactorAnalysis from './FactorAnalysis';
+import { isFactorAnalysisResource } from './chart-model';
+import type { ChartModel, StandardChartResource, ChartSeries, ChartOptions, Point } from './chart-model';
 import { useResultClient } from './result-client';
 import type { FactorProfiling, Metric, ResultSummary } from './types';
 
@@ -23,7 +25,7 @@ function Rows({ rows }: { rows: Array<Record<string, unknown>> }) {
     <tbody>{rows.map((row, i) => <tr key={i}>{keys.map(k => <td key={k}>{value(row[k])}</td>)}</tr>)}</tbody></table></div>;
 }
 
-export function resourceModel(resource: ChartResource, title: string): ChartModel | null {
+export function resourceModel(resource: StandardChartResource, title: string): ChartModel | null {
   const c = resource.columns;
   const col = (name: string) => c[name] || [];
   const s = (name: string, y: string, type: ChartSeries['type'] = 'line', axis = 0, x = 'date'): ChartSeries =>
@@ -81,7 +83,7 @@ function profileModels(profile: FactorProfiling): ChartModel[] {
 function ResourcePanel({ identity, descriptor, priority = false }: { priority?: boolean; identity: string; descriptor: { id: string; title: string } }) {
   const client = useResultClient();
   const { ref, visible } = useNearViewport('240px', priority);
-  const [data, setData] = useState<ChartResource>();
+  const [data, setData] = useState<StandardChartResource>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [options, setOptions] = useState<ChartOptions>({});
@@ -92,7 +94,7 @@ function ResourcePanel({ identity, descriptor, priority = false }: { priority?: 
     if (!visible) return;
     const abort = new AbortController();
     setError(''); setLoading(true);
-    client.chart(identity, descriptor.id, options, abort.signal, revision > 0).then(next => { if (!abort.signal.aborted) setData(next); })
+    client.chart(identity, descriptor.id, options, abort.signal, revision > 0).then(next => { if (!abort.signal.aborted && !isFactorAnalysisResource(next)) setData(next); })
       .catch(e => { if (!abort.signal.aborted) setError(e.message); }).finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => abort.abort();
   }, [client, identity, descriptor.id, visible, key, revision]);
@@ -127,8 +129,17 @@ function ResourcePanel({ identity, descriptor, priority = false }: { priority?: 
 }
 
 export default function ResultCharts({ result }: { result: ResultSummary }) {
+  const analysis = result.chartCatalog.filter(d => d.id === 'factorDiagnostics' || d.id === 'factorGroupIC');
+  const catalog = result.chartCatalog.filter(d => !analysis.includes(d));
+  // Older catalogs omit these resources; only request resources advertised by the source.
+  const insertAfter = catalog.findIndex(d => d.id === 'groupFinal');
+  const position = insertAfter >= 0 ? insertAfter : catalog.length - 1;
   return <div className="view-stack"><MetricBlocks metrics={result.metrics}/>
-    {result.chartCatalog.map((descriptor, i) => <ResourcePanel priority={i === 0} key={`${result.run.run_id}:${descriptor.id}`} identity={result.run.run_id} descriptor={descriptor}/>)}
+    {catalog.map((descriptor, i) => <Fragment key={`${result.run.run_id}:${descriptor.id}`}>
+      <ResourcePanel priority={i === 0} identity={result.run.run_id} descriptor={descriptor}/>
+      {analysis.length > 0 && i === position && <FactorAnalysis identity={result.run.run_id} resources={analysis.map(d => d.id)}/>}
+    </Fragment>)}
+    {analysis.length > 0 && catalog.length === 0 && <FactorAnalysis key={result.run.run_id} identity={result.run.run_id} resources={analysis.map(d => d.id)}/>}
     <Downloads result={result}/>
   </div>;
 }

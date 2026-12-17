@@ -306,7 +306,8 @@ class RunManager:
             started = time.perf_counter()
             source = MemorySource(run.backtest, factor_values, getattr(result, "chart_data", None),
                 getattr(run.analyst, "_name_map", None),
-                {key: getattr(result, key, None) for key in ("pit_validation", "neutralize_stats")})
+                {key: getattr(result, key, None) for key in ("pit_validation", "neutralize_stats")},
+                analyst=run.analyst, config=run_config)
             strategy = str(section(run_config, "meta").get("strategy_type", "cross_sectional"))
             run.summary = {
                 "schemaVersion": 1, "run": run.to_state().model_dump(),

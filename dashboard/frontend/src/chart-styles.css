@@ -1,1 +1,16 @@
 .chart-canvas,.echart-view{min-width:0;width:100%}.chart-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0;color:#314259;font-size:13px}.chart-toolbar button{background:#f8fafc;border:1px solid #d8dee6;border-radius:3px;margin-left:6px;padding:4px 8px;cursor:pointer}.chart-toolbar button:hover{background:#e7f0ff}.resource-panel{position:relative}.resource-updating{color:#53606f;font-size:12px;padding:4px}.resource-panel .table-controls{padding:10px 0;gap:10px;display:flex;flex-wrap:wrap}.resource-panel .table-controls label{display:flex;gap:6px;align-items:center}.resource-panel h4{margin:14px 0 8px}.resource-panel .global-error button{margin-left:10px}.resource-panel .metric-columns{margin:12px 0}
+.factor-analysis,.factor-analysis-resource,.factor-analysis-chart{min-width:0;max-width:100%}
+.factor-analysis>.chart-card-title{margin:0}
+.chart-card.factor-analysis{padding:8px 12px}
+.factor-analysis>.factor-analysis-note{font-size:11px;line-height:1.45;margin:4px 0}
+.factor-analysis-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 0 4px}
+.factor-analysis-metrics .metric-tile{padding:8px 12px}
+.factor-analysis-metrics .metric-tile strong{font-size:20px;font-variant-numeric:tabular-nums}
+.factor-analysis-metrics .metric-tile small{display:block;font-size:11px;color:#53606f;margin-top:4px}
+.factor-analysis-metrics .factor-analysis-low-sample{display:block;color:#795b25;font-size:11px;margin-top:2px}
+.factor-analysis-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:10px;align-items:start}
+.factor-analysis-plot{height:280px;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;min-width:0;width:100%}
+.factor-analysis-note{font-size:12px;line-height:1.6;color:#53606f;margin:6px 0;overflow-wrap:anywhere}
+.factor-analysis-warnings{font-size:12px;line-height:1.6;color:#795b25;overflow-wrap:anywhere;margin-top:6px}
+.factor-analysis-warnings summary{cursor:pointer}
+@media(max-width:700px){.factor-analysis-charts{grid-template-columns:minmax(0,1fr)}.factor-analysis-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.factor-analysis .chart-toolbar{flex-wrap:wrap;gap:6px}.factor-analysis-metrics .metric-tile{padding:8px}.factor-analysis-metrics .metric-tile strong{font-size:18px}}

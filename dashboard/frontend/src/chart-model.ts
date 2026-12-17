@@ -11,7 +11,7 @@ export type ChartModel = {
   heatmap?: { x: string[]; y: string[]; values: Array<[number, number, number | null]>; counts?: number[][] };
   referenceLines?: Array<{ value: number; axis?: number }>;
 };
-export type ChartResource = {
+export type StandardChartResource = {
   schemaVersion: number; id: string; state: 'ready' | 'pending' | 'unavailable';
   columns: Record<string, Point[]>; rawCount?: number; sampled?: boolean; rawIndices?: number[];
   markers?: Record<string, Point[]>; metrics?: import('./types').Metric[];
@@ -19,4 +19,26 @@ export type ChartResource = {
   tables?: Record<string, Array<Record<string, unknown>>>;
   dates?: string[]; date?: string; total?: number; buildSeconds?: number;
 };
+export type FactorDiagnosticsResource = {
+  schemaVersion: number; id: 'factorDiagnostics'; state: 'ready' | 'pending' | 'unavailable';
+  columns: { date: string[]; ic: (number | null)[]; rollingIC: (number | null)[] };
+  metrics: {
+    monthlyMonotonicity: number | null; longShortT: number | null;
+    icMean: number | null; icir: number | null; validMonths: number | null; monotonicMonths: number | null;
+  };
+  context: { nGroups: number; direction: string | number | null; [key: string]: unknown };
+  warnings: string[];
+};
+export type FactorGroupICResource = {
+  schemaVersion: number; id: 'factorGroupIC'; state: 'ready' | 'pending' | 'unavailable';
+  columns: {
+    month: string[]; group: string[]; ic: (number | null)[]; signalCount: number[];
+    minStocks: (number | null)[]; meanStocks: (number | null)[];
+  };
+  months: string[]; groups: string[]; colorLimit: number; warnings: string[];
+};
+export type FactorAnalysisResource = FactorDiagnosticsResource | FactorGroupICResource;
+export type ChartResource = StandardChartResource | FactorAnalysisResource;
+export const isFactorAnalysisResource = (resource: ChartResource): resource is FactorAnalysisResource =>
+  resource.id === 'factorDiagnostics' || resource.id === 'factorGroupIC';
 export type ChartOptions = { date_from?: string; date_to?: string; width?: number; page?: number; size?: number; date?: string };
