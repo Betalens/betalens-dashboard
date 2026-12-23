@@ -232,3 +232,21 @@ test('legacy catalogs render generic charts without requesting factor analysis',
   await expect(page.getByRole('region', { name: '因子单调性与 IC 分析' })).toHaveCount(0);
   expect(requests).toEqual([]);
 });
+
+test('a chart render failure preserves the other chart and the result page', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await catalog(page);
+  await page.route('**/charts/factorDiagnostics?*', route => route.fulfill({ json: {
+    ...diagnostics, columns: { ...diagnostics.columns, ic: { malformed: true } },
+  } }));
+  await page.route('**/charts/factorGroupIC?*', route => route.fulfill({ json: groupIC }));
+  await openHistory(page);
+  const section = page.getByRole('region', { name: '因子单调性与 IC 分析' });
+  await section.scrollIntoViewIfNeeded();
+  await expect(section.getByRole('alert')).toContainText('图表暂时无法显示，其他结果仍可查看。');
+  await expect(section.getByRole('button', { name: '重新显示图表' })).toBeVisible();
+  await expect(section.locator('[data-resource=factorGroupIC] canvas').first()).toBeAttached();
+  await expect(page.locator('.dashboard-result-surface')).toBeVisible();
+  expect(errors).toEqual([]);
+});

@@ -3,6 +3,7 @@ import { useNearViewport } from './ChartView';
 import { isFactorAnalysisResource } from './chart-model';
 import type { FactorAnalysisResource, FactorDiagnosticsResource } from './chart-model';
 import { useResultClient } from './result-client';
+import ChartErrorBoundary from './ChartErrorBoundary';
 import { factorDiagnosticsOption, factorGroupICOption, factorGroupICHeight, factorNumber, factorPercent, factorWarning } from './factor-analysis-options';
 
 const AnalysisChart = lazy(() => import('./FactorAnalysisChart'));
@@ -81,8 +82,12 @@ export default function FactorAnalysis({ identity, resources }: { identity: stri
     </p>
     <Cards resource={diagnosticData}/>
     <div className="factor-analysis-charts">
-      <AnalysisResource id="factorDiagnostics" visible={visible} advertised={resources.includes('factorDiagnostics')} {...diagnostics}/>
-      <AnalysisResource id="factorGroupIC" visible={visible} advertised={resources.includes('factorGroupIC')} {...groupIC}/>
+      <ChartErrorBoundary key={`${identity}:factorDiagnostics`} title="IC 序列与 12 个有效信号滚动均值">
+        <AnalysisResource id="factorDiagnostics" visible={visible} advertised={resources.includes('factorDiagnostics')} {...diagnostics}/>
+      </ChartErrorBoundary>
+      <ChartErrorBoundary key={`${identity}:factorGroupIC`} title="月度分组 IC">
+        <AnalysisResource id="factorGroupIC" visible={visible} advertised={resources.includes('factorGroupIC')} {...groupIC}/>
+      </ChartErrorBoundary>
     </div>
     <p className="factor-analysis-note">热图为全周期对称相对色阶：红负、绿正、灰缺失，颜色不可跨图比较。组内 IC 衡量组内排序与后续收益的相关性，不是单调性显著性检验。悬停或轻触查看样本；组数较多时可在图内上下滚动。</p>
   </section>;

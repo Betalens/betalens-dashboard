@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import ChartView, { useNearViewport } from './ChartView';
 import FactorAnalysis from './FactorAnalysis';
+import ChartErrorBoundary from './ChartErrorBoundary';
 import { isFactorAnalysisResource } from './chart-model';
 import type { ChartModel, StandardChartResource, ChartSeries, ChartOptions, Point } from './chart-model';
 import { useResultClient } from './result-client';
@@ -136,7 +137,9 @@ export default function ResultCharts({ result }: { result: ResultSummary }) {
   const position = insertAfter >= 0 ? insertAfter : catalog.length - 1;
   return <div className="view-stack"><MetricBlocks metrics={result.metrics}/>
     {catalog.map((descriptor, i) => <Fragment key={`${result.run.run_id}:${descriptor.id}`}>
-      <ResourcePanel priority={i === 0} identity={result.run.run_id} descriptor={descriptor}/>
+      <ChartErrorBoundary title={descriptor.title}>
+        <ResourcePanel priority={i === 0} identity={result.run.run_id} descriptor={descriptor}/>
+      </ChartErrorBoundary>
       {analysis.length > 0 && i === position && <FactorAnalysis identity={result.run.run_id} resources={analysis.map(d => d.id)}/>}
     </Fragment>)}
     {analysis.length > 0 && catalog.length === 0 && <FactorAnalysis key={result.run.run_id} identity={result.run.run_id} resources={analysis.map(d => d.id)}/>}

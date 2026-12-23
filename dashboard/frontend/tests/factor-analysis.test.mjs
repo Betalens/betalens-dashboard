@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { init, use } from 'echarts/core.js';
+import { HeatmapChart } from 'echarts/charts.js';
+import { GridComponent, TooltipComponent, DataZoomComponent, VisualMapComponent } from 'echarts/components.js';
+import { SVGRenderer } from 'echarts/renderers.js';
 import { factorColors, factorGroupICPalette, factorDiagnosticsOption, factorGroupICOption, factorGroupICHeight, factorGroupICMonths, factorPercent } from '../src/factor-analysis-options.ts';
+
+use([HeatmapChart, GridComponent, TooltipComponent, DataZoomComponent, VisualMapComponent, SVGRenderer]);
 
 const diagnostics = {
   id: 'factorDiagnostics', state: 'ready', schemaVersion: 1,
@@ -56,29 +62,44 @@ test('K40 uses the complete ordered grid, fixed symmetric full-period scale and 
   assert.equal(option.series[0].data.length, 3);
   assert.equal(option.series[1].data.length, 77);
   assert.equal(option.series[1].itemStyle.color, factorColors.missing);
-  assert.deepEqual(option.visualMap.seriesIndex, [0]);
-  assert.equal(option.visualMap.min, -.7);
-  assert.equal(option.visualMap.max, .7);
-  assert.equal(option.visualMap.calculable, false);
-  assert.deepEqual(option.visualMap.inRange.color, factorGroupICPalette);
+  assert.deepEqual(option.visualMap[0].seriesIndex, [0]);
+  assert.equal(option.visualMap[0].min, -.7);
+  assert.equal(option.visualMap[0].max, .7);
+  assert.equal(option.visualMap[0].calculable, false);
+  assert.deepEqual(option.visualMap[0].inRange.color, factorGroupICPalette);
+  assert.deepEqual(option.visualMap[1].seriesIndex, [1]);
+  assert.equal(option.visualMap[1].show, false);
+  assert.deepEqual(option.visualMap[1].pieces, [{ value: 0, color: factorColors.missing }]);
   assert.deepEqual(factorGroupICPalette, [
     '#8e2927', '#a53832', '#b4433b', '#bd4f47', '#c65a52', '#f7f7ed',
     '#3f9660', '#348653', '#2b794d', '#246f48', '#1d6744',
   ]);
   assert.equal(factorGroupICPalette[5], factorColors.zero);
-  assert.deepEqual(option.visualMap.text, ['0.7000', '-0.7000']);
+  assert.deepEqual(option.visualMap[0].text, ['0.7000', '-0.7000']);
   assert.deepEqual(option.series[0].data.map(point => point.value[2]), [-.2, .1, 0]);
   assert.ok(factorGroupICHeight(heatmap) >= 40 * 17);
   assert.equal(option.dataZoom[0].filterMode, 'none');
-  assert.equal(factorGroupICOption({ ...heatmap, columns: { ...heatmap.columns, ic: [null, -.01, .01, 0] } }).visualMap.max, .7);
+  assert.equal(factorGroupICOption({ ...heatmap, columns: { ...heatmap.columns, ic: [null, -.01, .01, 0] } }).visualMap[0].max, .7);
 });
 
 test('all-zero and all-missing heatmaps have a usable symmetric neutral scale', () => {
   const option = factorGroupICOption({ ...heatmap, colorLimit: 0, columns: { ...heatmap.columns, ic: [null, 0, null, null] } });
-  assert.equal(option.visualMap.min, -option.visualMap.max);
-  assert.ok(option.visualMap.max > 0);
+  assert.equal(option.visualMap[0].min, -option.visualMap[0].max);
+  assert.ok(option.visualMap[0].max > 0);
   assert.equal(option.series[0].data[0].ic, 0);
   assert.equal(option.series[1].data[0].ic, null);
+});
+
+test('ECharts renders both populated and missing heatmap cells without throwing', () => {
+  for (const columns of [heatmap.columns, { ...heatmap.columns, ic: [null, null, null, null] }]) {
+    const chart = init(null, undefined, { renderer: 'svg', ssr: true, width: 800, height: 800 });
+    try {
+      chart.setOption(factorGroupICOption({ ...heatmap, columns }));
+      const svg = chart.renderToSVGString();
+      assert.match(svg, /<svg/);
+      assert.match(svg, /#d1d5db/);
+    } finally { chart.dispose(); }
+  }
 });
 
 test('tooltips preserve sample counts, null values, raw IC units and untrusted names as text', () => {

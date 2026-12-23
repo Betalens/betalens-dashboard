@@ -95,11 +95,14 @@ export function factorGroupICOption(resource: FactorGroupICResource): EChartsCor
     xAxis: { type: 'category', data: months, splitArea: { show: false }, axisLabel: { hideOverlap: true } },
     yAxis: { type: 'category', data: groups, inverse: true, axisLabel: { interval: 0 } },
     dataZoom: zoom,
-    visualMap: { min: -limit, max: limit, dimension: 2, seriesIndex: [0], orient: 'horizontal',
+    visualMap: [{ min: -limit, max: limit, dimension: 2, seriesIndex: [0], orient: 'horizontal',
       left: 'center', bottom: 36, itemWidth: 10, itemHeight: 130, calculable: false,
       text: [factorNumber(limit), factorNumber(-limit)], textGap: 6, textStyle: { fontSize: 10 },
       inRange: { color: factorGroupICPalette },
       formatter: (value: number) => factorNumber(value) },
+      // Every heatmap series requires a visualMap, including the gray missing cells.
+      { type: 'piecewise', show: false, dimension: 2, seriesIndex: [1],
+        pieces: [{ value: 0, color: factorColors.missing }] }],
     tooltip: { trigger: 'item', confine: true, formatter: (item: any) => {
       const p = item.data, [x, y] = p.value;
       const lines = [`${months[x]} / ${groups[y]}`, `IC：${factorNumber(p.ic)}`,
