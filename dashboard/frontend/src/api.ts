@@ -67,4 +67,8 @@ export const api = {
     return resourceJson<TablePage>(`/api/runs/${runId}/table/${kind}?${params.toString()}`, signal);
   },
   downloadUrl: (runId: string, kind: string) => `/api/runs/${runId}/download/${kind}`
+  ,allocationConfigs: () => json<Array<{ name: string; path: string }>>('/api/allocation/configs')
+  ,startAllocation: (config: string) => json<{ run_id: string }>('/api/allocation/runs', { method: 'POST', body: JSON.stringify({ config }) })
+  ,allocationRun: (runId: string) => json<Record<string, unknown>>(`/api/allocation/runs/${runId}`)
+  ,allocationSummary: (runId: string) => json<Record<string, unknown>>(`/api/allocation/runs/${runId}/summary`)
 };

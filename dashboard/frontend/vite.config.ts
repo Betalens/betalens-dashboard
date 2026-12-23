@@ -1,70 +1,43 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { backendPython, ensureBackend } from './scripts/dev-backend.mjs';
 
 const repoRoot = resolve(__dirname, '../..');
-const backendHost = process.env.DASHBOARD_BACKEND_HOST || '127.0.0.1';
-const backendPort = process.env.DASHBOARD_BACKEND_PORT || '8000';
-const backendUrl = process.env.DASHBOARD_BACKEND_URL || `http://${backendHost}:${backendPort}`;
-const backendEndpoint = new URL(backendUrl);
-const backendSpawnHost = backendEndpoint.hostname || backendHost;
-const backendSpawnPort = backendEndpoint.port || backendPort;
-
-const sleep = (ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
-
-async function waitForBackend(timeoutMs = 30000) {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    try {
-      const response = await fetch(`${backendUrl}/api/health`);
-      if (response.ok) return true;
-    } catch {
-      // Retry until timeout.
-    }
-    await sleep(500);
-  }
-  return false;
-}
-
-function dashboardBackendPlugin() {
-  let child: ChildProcess | null = null;
+function dashboardBackendPlugin(backendUrl: string): Plugin {
   return {
     name: 'betalens-dashboard-backend',
-    async configureServer() {
-      if (await waitForBackend(12000)) return;
-
-      const venvPython = resolve(repoRoot, '.venv/Scripts/python.exe');
-      const python = existsSync(venvPython) ? venvPython : 'python';
-      child = spawn(
-        python,
-        ['-m', 'uvicorn', 'dashboard.backend.main:app', '--host', backendSpawnHost, '--port', backendSpawnPort],
-        { cwd: repoRoot, stdio: 'inherit', windowsHide: true }
-      );
-      await waitForBackend();
-
-      const stop = () => {
-        if (child && !child.killed) child.kill();
-      };
-      process.once('exit', stop);
-      process.once('SIGINT', () => {
-        stop();
-        process.exit();
+    apply: 'serve',
+    async configureServer(server) {
+      const endpoint = new URL(backendUrl);
+      const stop = await ensureBackend({
+        url: backendUrl,
+        command: backendPython(repoRoot),
+        args: ['-m', 'uvicorn', 'dashboard.backend.main:app', '--host', endpoint.hostname,
+          '--port', endpoint.port || (endpoint.protocol === 'https:' ? '443' : '80')],
+        cwd: repoRoot,
       });
-      process.once('SIGTERM', () => {
+      const onInterrupt = () => { stop(); process.exit(); };
+      process.once('exit', stop);
+      process.once('SIGINT', onInterrupt);
+      process.once('SIGTERM', onInterrupt);
+      server.httpServer?.once('close', () => {
         stop();
-        process.exit();
+        process.removeListener('exit', stop);
+        process.removeListener('SIGINT', onInterrupt);
+        process.removeListener('SIGTERM', onInterrupt);
       });
     }
   };
 }
 
-export default defineConfig({
-  plugins: [react(), dashboardBackendPlugin()],
-  server: {
-    proxy: {
-      '/api': backendUrl
-    }
-  }
+export default defineConfig(({ mode }) => {
+  const env = { ...loadEnv(mode, __dirname, 'DASHBOARD_'), ...process.env };
+  const backendHost = env.DASHBOARD_BACKEND_HOST || '127.0.0.1';
+  const backendPort = env.DASHBOARD_BACKEND_PORT || '8000';
+  const backendUrl = env.DASHBOARD_BACKEND_URL || `http://${backendHost}:${backendPort}`;
+  return {
+    plugins: [react(), dashboardBackendPlugin(backendUrl)],
+    server: { proxy: { '/api': backendUrl } }
+  };
 });

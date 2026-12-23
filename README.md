@@ -13,6 +13,10 @@ uv run betalens-dashboard serve --port 8000
 前端要求 Node.js 22。Windows 使用根目录 `.venv` 及 `dashboard/run.bat`，同样先设置环境变量。
 核心依赖固定到公开兼容提交；运行研究脚本需为核心准备仓库外的数据库配置。
 
+`npm run dev` 会复用健康的后端，否则使用本仓库的 `.venv` 启动后端；启动失败会直接报错。
+默认后端端口为 8000。若端口被占用，在 `dashboard/frontend/.env.local` 设置
+`DASHBOARD_BACKEND_PORT=8001`，自动启动和前端代理会使用同一端口。单独启动 Python 后端时也须传入 `--port 8001`。
+
 ## 构建和离线资源
 
 两个前端各执行一次 `npm ci`；随后在 `dashboard/frontend` 执行 `npm run build`，构建在线前端和 `dist/experiment-viewer`。

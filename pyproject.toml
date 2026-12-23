@@ -10,6 +10,7 @@ requires-python = ">=3.10"
 dependencies = ["betalens[dashboard,experiments,viz]>=1.2,<2"]
 
 [project.optional-dependencies]
+allocation = ["betalens[allocation]>=1.2,<2"]
 test = ["build>=1.0", "pytest>=8,<9", "httpx>=0.27"]
 
 [project.scripts]

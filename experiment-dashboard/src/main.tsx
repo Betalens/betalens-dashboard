@@ -34,6 +34,15 @@ function ErrorBox({ error }: { error: string }) { return error ? <div role="aler
 function Empty({ text = '这里还没有实验记录', note = '通过研究脚本归档后，结果会出现在这里。' }) {
   return <div className="empty"><FlaskConical size={34}/><h3>{text}</h3><p>{note}</p></div>;
 }
+
+function AllocationArchive() {
+  const records = useApi<Page>(url('/api/experiments', { kind: 'allocation', page: 1, page_size: 50 }));
+  return <><section className="panel"><div className="section-heading"><h3>Allocation 归档</h3><span className="muted">按总组合实验查看策略、权重与 PIT 提示</span></div><ErrorBox error={records.error}/>{records.loading && <p className="loading">读取 allocation 实验…</p>}{records.data?.items.length ? <SimpleTable rows={records.data.items.map(record => ({
+    实验: record.id.slice(0, 8), 时间: time(record.created_at), 策略: record.metadata?.strategies || record.parameters?.strategies || '—',
+    PIT: record.metadata?.pit_warnings ? JSON.stringify(record.metadata.pit_warnings) : record.metadata?.pit_mode || '—',
+    表: Object.keys(record.tables).length, 标签: (record.tags || []).join(', ')
+  }))}/> : !records.loading && <Empty text="暂无 Allocation 归档" note="从研究脚本调用 ExperimentStore 保存 allocation Snapshot 后，这里会显示结果。"/>}</section></>;
+}
 function SimpleTable({ rows }: { rows: Dict[] }) {
   const columns = Object.keys(rows[0] || {});
   return <div className="table-wrap"><table><thead><tr>{columns.map(c => <th key={c}>{c}</th>)}</tr></thead>
@@ -151,13 +160,13 @@ function App() {
   const activeBatch = (batches.data || []).find(b => b.id === batchId);
   function toggle(id: string) { setSelected(v => v.includes(id) ? v.filter(s => s !== id) : v.length < 20 ? [...v, id] : v); }
   const compareHref = url('/compare', { ids: selected.join(',') });
-  const titles: Record<View, string> = { factors: '因子库', factor: selectedFactor?.name || '因子详情', factorExperiments: `${selectedFactor?.name || '因子'} · 实验记录`, experiments: '实验记录', mining: '参数挖掘', compare: '实验对比', favorites: '我的收藏', missing: '页面不存在' };
-  const descriptions: Record<View, string> = { factors: '筛选与排序评价指标，进入因子查看历次实验的完整回测结果。', factor: '切换历次实验，查看与 Dashboard 同步的回测结果。', factorExperiments: '浏览该因子的历次实验，打开不同记录进行对照。', experiments: '浏览已归档的研究结果，按条件筛选，选择实验进行比较。', mining: '回看搜索阶段与窗口表现，观察参数变化带来的结果。', compare: '将不同因子、参数与批次放在同一视野中。', favorites: '保存关注的分类、因子和实验，用标签与备注整理研究线索。', missing: '请检查链接或返回因子库。' };
+  const titles: Record<View, string> = { factors: '因子库', factor: selectedFactor?.name || '因子详情', factorExperiments: `${selectedFactor?.name || '因子'} · 实验记录`, experiments: '实验记录', mining: '参数挖掘', allocation: 'Allocation 归档', compare: '实验对比', favorites: '我的收藏', missing: '页面不存在' };
+  const descriptions: Record<View, string> = { factors: '筛选与排序评价指标，进入因子查看历次实验的完整回测结果。', factor: '切换历次实验，查看与 Dashboard 同步的回测结果。', factorExperiments: '浏览该因子的历次实验，打开不同记录进行对照。', experiments: '浏览已归档的研究结果，按条件筛选，选择实验进行比较。', mining: '回看搜索阶段与滑动窗口表现，观察参数变化带来的结果。', allocation: '查看多策略组合、最终资产权重、资金来源与 PIT 提示。', compare: '将不同因子、参数与批次放在同一视野中。', favorites: '保存关注的分类、因子和实验，用标签与备注整理研究线索。', missing: '请检查链接或返回因子库。' };
   useEffect(() => { document.title = `${titles[view]} · Betalens`; }, [titles[view]]);
   return <div className="app"><div className="workspace"><header className="topbar">
     <AppLink className="brand" href="/factors"><span className="brand-mark">b<span>.</span></span><div><strong>betalens</strong><small>RESEARCH ARCHIVE</small></div></AppLink>
     <nav className="main-nav" aria-label="主导航">{([
-      ['factors', Library, '因子库'], ['experiments', FlaskConical, '实验记录'], ['mining', Layers3, '参数挖掘'], ['compare', GitCompareArrows, '实验对比'], ['favorites', Star, '我的收藏'],
+      ['factors', Library, '因子库'], ['experiments', FlaskConical, '实验记录'], ['mining', Layers3, '参数挖掘'], ['allocation', Layers3, 'Allocation'], ['compare', GitCompareArrows, '实验对比'], ['favorites', Star, '我的收藏'],
     ] as const).map(([key, Icon, label]) => <AppLink key={key} className={view === key || (view === 'factor' || view === 'factorExperiments') && key === 'factors' ? 'active' : ''} href={key === 'compare' ? compareHref : '/' + key}><Icon size={17}/>{label}{key === 'compare' && selected.length > 0 && <span className="nav-count">{selected.length}</span>}</AppLink>)}</nav>
     <div className="row topbar-actions"><span className={'connection ' + (health.error ? 'offline' : '')}><span className="status-dot"/>{health.error ? '连接失败' : '本地实验库'}</span><button className="icon-button" aria-label="刷新" onClick={() => { factors.refresh(); setCatalogRevision(v => v + 1); batches.refresh(); records.refresh(); heatmap.refresh(); health.refresh(); favorites.refresh(); }}><RefreshCw size={16}/></button></div>
     </header>
@@ -194,6 +203,7 @@ function App() {
         <section className="panel records-panel"><div className="row spread section-heading"><h3>{view === 'mining' ? '候选排名' : '归档实验'} <small>{view === 'mining' ? '按上游目标方向排序，阶段与窗口口径见详情' : '按脚本开始时间倒序，旧记录回退到归档时间'}</small></h3><span className="muted">已选 {selected.length} / 20</span></div><ErrorBox error={records.error}/>{records.loading && <p className="loading">读取实验记录…</p>}{records.data?.items.length ? <><ExperimentTable records={records.data.items} factorMap={factorMap} selected={selected} toggle={toggle}/><Pager page={page} total={records.data.total} size={30} onChange={setPage}/></> : !records.loading && <Empty/>}</section>
       </>}
       {view === 'compare' && <Compare ids={comparisonIds(location.searchParams.get('ids'))}/>}
+      {view === 'allocation' && <AllocationArchive/>}
     </main><footer className="workspace-footer"><span>Betalens · 因子实验档案</span><span>研究可追溯，结果可再分析</span></footer>
   </div>{selected.length > 0 && view !== 'compare' && <div className="compare-bar"><span><Check size={16}/>已选择 <strong>{selected.length}</strong> 条实验</span><button onClick={() => setSelected([])}>清空选择</button><AppLink className="button primary" href={compareHref}><GitCompareArrows size={16}/>比较实验<ArrowRight size={15}/></AppLink></div>}
 

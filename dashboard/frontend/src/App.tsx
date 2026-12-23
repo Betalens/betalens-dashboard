@@ -14,6 +14,7 @@ import {
   Home,
   ListFilter,
   Loader2,
+  Layers3,
   Play,
   RotateCw,
   Search,
@@ -45,7 +46,7 @@ import ChartView from './ChartView';
 import ResultCharts from './ResultCharts';
 import type { ChartModel, ChartSeries, Point } from './chart-model';
 
-type Page = 'home' | 'detail' | 'eventstudy';
+type Page = 'home' | 'detail' | 'eventstudy' | 'allocation';
 export type ResultTab = 'overview' | 'trades' | 'positions' | 'logs';
 
 const FREQ_LABELS: Record<string, string> = {
@@ -176,6 +177,48 @@ const parseEventCodes = (value: unknown) => Array.from(new Set(
     .map((code) => code.trim())
     .filter(Boolean)
 ));
+
+function AllocationPage() {
+  const [configs, setConfigs] = useState<Array<{ name: string; path: string }>>([]);
+  const [selectedConfig, setSelectedConfig] = useState('');
+  const [runId, setRunId] = useState('');
+  const [state, setState] = useState<Record<string, unknown> | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => { api.allocationConfigs().then(items => { setConfigs(items); if (items[0]) setSelectedConfig(items[0].name); }).catch(err => setError(String(err))); }, []);
+  useEffect(() => {
+    if (!runId) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const next = await api.allocationRun(runId);
+        if (active) setState(next);
+        if (active && next.status !== 'completed' && next.status !== 'failed') window.setTimeout(poll, 800);
+        if (active && next.status === 'completed') setState(await api.allocationSummary(runId));
+      } catch (err) { if (active) setError(String(err)); }
+    };
+    poll();
+    return () => { active = false; };
+  }, [runId]);
+  const start = async () => {
+    if (!selectedConfig) return;
+    setError(''); setState({ status: 'queued' });
+    try { const result = await api.startAllocation(selectedConfig); setRunId(result.run_id); }
+    catch (err) { setError(String(err)); }
+  };
+  const finalWeights = Array.isArray(state?.final_asset_weights) ? state?.final_asset_weights as Array<Record<string, unknown>> : [];
+  const modelDiagnostics = Array.isArray(state?.model_diagnostics) ? state.model_diagnostics as Array<Record<string, unknown>> : [];
+  const varianceContributions = Array.isArray(state?.model_variance_risk_contribution) ? state.model_variance_risk_contribution as Array<Record<string, unknown>> : [];
+  return <section className="allocation-page">
+    <div className="panel"><div className="section-heading"><h3>Allocation 实验</h3><span className="muted">YAML → DAG → 策略权重 → 组合资产权重</span></div>
+      <div className="row"><label>配置<select value={selectedConfig} onChange={event => setSelectedConfig(event.target.value)}><option value="">选择 allocation YAML</option>{configs.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select></label><button className="primary" disabled={!selectedConfig || state?.status === 'running'} onClick={start}><Play size={15}/>启动实验</button></div>
+      {error && <p className="error">{error}</p>}
+      {state && <pre className="code-block">{JSON.stringify({ run_id: state.run_id, status: state.status, pit: state.pit, strategies: state.strategies }, null, 2)}</pre>}
+    </div>
+    {finalWeights.length > 0 && <div className="panel"><h3>最终资产权重</h3><div className="table-wrap"><table><thead><tr>{Object.keys(finalWeights[0]).map(key => <th key={key}>{key}</th>)}</tr></thead><tbody>{finalWeights.slice(-20).map((row, index) => <tr key={index}>{Object.keys(finalWeights[0]).map(key => <td key={key}>{String(row[key] ?? '')}</td>)}</tr>)}</tbody></table></div></div>}
+    {modelDiagnostics.length > 0 && <div className="panel"><h3>配置模型诊断</h3><p className="muted">最近 20 次决策：历史窗口、原生模型、可得时间与求解提示。返回权重不等于求解精度已获证明。</p><div className="table-wrap"><table><thead><tr>{Object.keys(modelDiagnostics[0]).map(key => <th key={key}>{key}</th>)}</tr></thead><tbody>{modelDiagnostics.slice(-20).map((row, index) => <tr key={index}>{Object.keys(modelDiagnostics[0]).map(key => <td key={key}>{String(row[key] ?? '')}</td>)}</tr>)}</tbody></table></div></div>}
+    {varianceContributions.length > 0 && <div className="panel"><h3>模型估计的方差风险贡献占比</h3><p className="muted">配置层的风险贡献，不是穿透后最终组合的实测风险贡献，也不是 CVaR 等尾部风险贡献。</p><div className="table-wrap"><table><thead><tr>{Object.keys(varianceContributions[0]).map(key => <th key={key}>{key}</th>)}</tr></thead><tbody>{varianceContributions.slice(-30).map((row, index) => <tr key={index}>{Object.keys(varianceContributions[0]).map(key => <td key={key}>{String(row[key] ?? '')}</td>)}</tr>)}</tbody></table></div></div>}
+  </section>;
+}
 
 // Keep asset colors stable across the two comparison charts so the legend is
 // easy to follow when a user scans the event-study results.
@@ -364,6 +407,10 @@ function App() {
             <CalendarClock size={15} />
             事件研究
           </button>
+          <button className={`top-tab ${page === 'allocation' ? 'active' : ''}`} onClick={() => setPage('allocation')}>
+            <Layers3 size={15} />
+            Allocation
+          </button>
         </nav>
       </header>
       {error && <div className="global-error">{error}</div>}
@@ -378,6 +425,7 @@ function App() {
       {page === 'eventstudy' && (
         <EventStudyPage onBack={() => showDirectory(directoryMode)} />
       )}
+      {page === 'allocation' && <AllocationPage />}
     </div>
   );
 }

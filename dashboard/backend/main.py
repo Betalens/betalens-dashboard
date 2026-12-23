@@ -33,6 +33,12 @@ def _eventstudy():
     return discover_event_files, run_event_study
 
 
+def _allocation():
+    from . import allocation
+
+    return allocation
+
+
 @asynccontextmanager
 async def lifespan(app):
     from . import runs
@@ -57,6 +63,35 @@ app.add_middleware(
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/allocation/configs")
+def allocation_configs():
+    return _allocation().configs()
+
+
+@app.post("/api/allocation/runs")
+def create_allocation_run(payload: dict):
+    try:
+        return _allocation().create(str(payload.get("config", ""))).state()
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/allocation/runs/{run_id}")
+def allocation_run_state(run_id: str):
+    try:
+        return _allocation().get(run_id).state()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="allocation run not found") from exc
+
+
+@app.get("/api/allocation/runs/{run_id}/summary")
+def allocation_run_summary(run_id: str):
+    try:
+        return _allocation().summary(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="allocation run not found") from exc
 
 
 @app.get("/api/factors", response_model=list[FactorSummary])

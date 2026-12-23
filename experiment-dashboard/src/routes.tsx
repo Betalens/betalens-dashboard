@@ -50,11 +50,11 @@ export function factorPath(factorId: string, experimentId?: string, options: Rec
     : `/factors/${encodeURIComponent(factorId)}`, options);
 }
 
-export type View = 'factors' | 'factor' | 'factorExperiments' | 'experiments' | 'mining' | 'compare' | 'favorites' | 'missing';
+export type View = 'factors' | 'factor' | 'factorExperiments' | 'experiments' | 'mining' | 'allocation' | 'compare' | 'favorites' | 'missing';
 export function readRoute(location: URL): { view: View; factorId?: string; experimentId?: string } {
   const path = location.pathname.replace(/\/$/, '') || '/';
   if (path === '/' || path === '/factors') return { view: 'factors' };
-  if (['/experiments', '/mining', '/compare', '/favorites'].includes(path)) return { view: path.slice(1) as View };
+  if (['/experiments', '/mining', '/allocation', '/compare', '/favorites'].includes(path)) return { view: path.slice(1) as View };
   const match = path.match(/^\/factors\/([^/]+)(\/experiments(?:\/([^/]+))?)?$/);
   if (match) {
     try { return { view: match[2] && !match[3] ? 'factorExperiments' : 'factor',
